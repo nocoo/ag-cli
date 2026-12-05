@@ -988,6 +988,43 @@ describe("send command", () => {
     expect(JSON.parse(stderrText(unknown))).toMatchObject({ error: { kind: "not_found" } });
   });
 
+  it("supports --as-user and --model and rejects conflicting or invalid flags", async () => {
+    const { instance } = await prepared();
+    const runCtx = context(false, instance.env);
+    await runCli(["run", "--bg", "--json", "--name", "user-target", "first"], runCtx);
+    const conversationId = stdoutJson<{ conversationId: string }>(runCtx).conversationId;
+
+    const asUser = context(false, instance.env);
+    expect(
+      await runCli(
+        ["send", "--as-user", "--model", "gemini-4-neon-high", "user-target", "second"],
+        asUser,
+      ),
+    ).toBe(0);
+    expect(readMockAgentapiCalls(instance).at(-1)?.args).toEqual([
+      "send-message",
+      "--as-user",
+      "--model",
+      "gemini-4-neon-high",
+      "--",
+      conversationId,
+      expect.stringContaining("second"),
+    ]);
+
+    const conflict = context(false, instance.env);
+    expect(await runCli(["send", "--as-user", "--title", "t", "user-target", "x"], conflict)).toBe(
+      2,
+    );
+
+    const modelWithoutUser = context(false, instance.env);
+    expect(await runCli(["send", "--model", "pro", "user-target", "x"], modelWithoutUser)).toBe(2);
+
+    const blankModel = context(false, instance.env);
+    expect(
+      await runCli(["send", "--as-user", "--model", "  ", "user-target", "x"], blankModel),
+    ).toBe(2);
+  });
+
   it("wraps outbound messages for antigravity callers", async () => {
     const { instance } = await prepared();
     const runCtx = context(false, instance.env);

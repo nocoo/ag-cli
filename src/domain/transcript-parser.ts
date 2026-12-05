@@ -12,6 +12,7 @@ export interface TranscriptStep {
   created_at?: string;
   content?: string;
   thinking?: string | null;
+  model?: string;
   tool_calls?: ToolCall[];
   input_tokens?: number;
   cache_read_tokens?: number;
@@ -148,4 +149,18 @@ export function latestReply(steps: TranscriptStep[]): TranscriptStep | undefined
     }
   }
   return reply;
+}
+
+export function latestModel(steps: TranscriptStep[]): string | null {
+  let model: string | null = null;
+  for (const step of steps) {
+    if (
+      step.type === "PLANNER_RESPONSE" &&
+      typeof step.model === "string" &&
+      step.model.trim().length > 0
+    ) {
+      model = step.model.trim();
+    }
+  }
+  return model;
 }

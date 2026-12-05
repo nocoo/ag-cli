@@ -10,6 +10,7 @@ import {
   initSummariesDb,
   type MockLanguageServer,
   type MockRpcOptions,
+  modelCatalogRpcResponse,
   projectRpcResponses,
   type Sandbox,
   startMockLanguageServer,
@@ -733,6 +734,88 @@ describe("Connect RPC helpers", () => {
       csrf: server?.csrfToken,
       body: { cascadeId: "990014f6-f6d1-4567-adcf-6182cead394c" },
     });
+  });
+
+  it("listModels parses GetUserStatus model catalog and tolerates missing fields", async () => {
+    const instance = sandbox();
+    const client = await connectedClient(instance, {
+      responses: modelCatalogRpcResponse([
+        {
+          modelId: "gemini-4-neon-high",
+          label: "Gemini 4 Neon (High)",
+          remainingFraction: 0.98,
+          resetTime: "2026-12-05T05:00:17Z",
+        },
+        { modelId: "gemini-4-neon-high", label: "Duplicate Ignored" },
+        { modelId: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+      ]),
+    });
+
+    expect(await client.listModels()).toEqual([
+      {
+        id: "gemini-4-neon-high",
+        label: "Gemini 4 Neon (High)",
+        remainingFraction: 0.98,
+        resetTime: "2026-12-05T05:00:17Z",
+      },
+      {
+        id: "claude-opus-5-5-high",
+        label: "Claude Opus 5.5 (High)",
+        remainingFraction: null,
+        resetTime: null,
+      },
+    ]);
+
+    const emptyInstance = sandbox();
+    const emptyClient = await connectedClient(emptyInstance, {
+      responses: {
+        GetUserStatus: {
+          userStatus: {
+            cascadeModelConfigData: {
+              clientModelConfigs: [null, {}, { modelId: "" }],
+            },
+          },
+        },
+      },
+    });
+    expect(await emptyClient.listModels()).toEqual([]);
+  });
+
+  it("sendMessage supports --as-user and --model and validates mutual exclusions", async () => {
+    const instance = sandbox();
+    initSummariesDb(instance);
+    const client = await connectedClient(instance);
+    const created = await client.newConversation({ message: "seed" });
+
+    await client.sendMessage(created.conversationId, "user turn", {
+      asUser: true,
+      model: "gemini-4-neon-high",
+    });
+    await client.sendMessage(created.conversationId, "user plain", { asUser: true });
+
+    const calls = readFileSync(join(instance.root, "mock-agentapi-calls.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { args: string[] });
+    expect(calls.slice(1).map((c) => c.args)).toEqual([
+      [
+        "send-message",
+        "--as-user",
+        "--model",
+        "gemini-4-neon-high",
+        "--",
+        created.conversationId,
+        "user turn",
+      ],
+      ["send-message", "--as-user", "--", created.conversationId, "user plain"],
+    ]);
+
+    await expect(
+      client.sendMessage(created.conversationId, "bad", { asUser: true, title: "conflict" }),
+    ).rejects.toMatchObject({ kind: "invalid_usage" });
+    await expect(
+      client.sendMessage(created.conversationId, "bad", { model: "pro" }),
+    ).rejects.toMatchObject({ kind: "invalid_usage" });
   });
 
   it("rejects RPC failures with a clear runtime error", async () => {

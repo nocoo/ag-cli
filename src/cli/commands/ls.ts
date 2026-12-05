@@ -1,4 +1,5 @@
-import { resolvePaths } from "../../infra/paths";
+import { AgentApiClient } from "../../infra/agentapi-client";
+import { type ResolvedPaths, resolvePaths } from "../../infra/paths";
 import { StateStore } from "../../infra/state-store";
 import { type ConversationSummaryRow, openSummariesReader } from "../../infra/summaries-reader";
 import { AgCliError } from "../../types/protocol";
@@ -38,19 +39,61 @@ export async function runLsCommand(
   context: { env: Record<string, string | undefined>; stdout: StreamLike },
 ): Promise<number> {
   const flags = parseCommandFlags(args, {
-    booleans: ["json", "all", "children"],
-    values: ["status"],
+    booleans: ["json", "all", "children", "managed"],
+    values: ["status", "project", "limit"],
     repeatables: ["label"],
   });
   if (flags.positionals.length !== 0) {
     throw new AgCliError("invalid_usage", "ls takes no positional arguments");
   }
+  const labelFilters = flags.repeatable.get("label") ?? [];
+  for (const pair of labelFilters) {
+    if (pair.indexOf("=") < 1) {
+      throw new AgCliError("invalid_usage", `invalid --label ${pair}`, {
+        hint: "Use --label key=value.",
+      });
+    }
+  }
+  const callerId = flags.flags.has("children") ? currentCallerId(context.env) : undefined;
+  if (flags.flags.has("children") && callerId === undefined) {
+    throw new AgCliError(
+      "invalid_usage",
+      "missing_target: --children needs a caller conversation",
+      {
+        hint: "Run inside an Antigravity conversation or set AG_CLI_CALLER_ID.",
+      },
+    );
+  }
+  const statusFilter = flags.values.get("status");
+  if (
+    statusFilter !== undefined &&
+    !["idle", "working", "done", "blocked", "error"].includes(statusFilter)
+  ) {
+    throw new AgCliError(
+      "invalid_usage",
+      `--status expects idle|working|done|blocked|error, got ${statusFilter}`,
+    );
+  }
+  const projectFlag = flags.values.get("project");
+  const projectQuery = projectFlag?.trim();
+  if (projectFlag !== undefined && (projectQuery === undefined || projectQuery.length === 0)) {
+    throw new AgCliError("invalid_usage", "--project requires a non-empty project id or name");
+  }
+  const limitRaw = flags.values.get("limit");
+  const limit = parsePositiveLimit(limitRaw);
+
   const paths = resolvePaths(context.env);
+  const targetProjectId =
+    projectQuery === undefined
+      ? undefined
+      : await resolveLsProjectFilter(projectQuery, paths, context.env);
   const reader = openSummariesReader(paths.summariesDbPath);
   const store = StateStore.open(paths.stateDbPath);
   try {
     const showAll = flags.flags.has("all");
+    const managedOnly = flags.flags.has("managed");
     const allManaged = store?.listManaged() ?? [];
+    const managedMap = new Map(allManaged.map((row) => [row.conversationId, row]));
     const managedRows = showAll ? allManaged : allManaged.filter((row) => row.terminated === 0);
     const summaryRows = reader === null ? [] : reader.listConversations();
     const seen = new Set<string>(allManaged.map((row) => row.conversationId));
@@ -65,48 +108,31 @@ export async function runLsCommand(
         summary: summaryRows.find((entry) => entry.conversation_id === row.conversationId),
       });
     }
-    for (const row of summaryRows) {
-      if (seen.has(row.conversation_id)) {
-        continue;
-      }
-      if (!showAll && (row.killed === 1 || terminatedIds.has(row.conversation_id))) {
-        continue;
-      }
-      candidates.push({ conversationId: row.conversation_id, summary: row });
-    }
-
-    const labelFilters = flags.repeatable.get("label") ?? [];
-    for (const pair of labelFilters) {
-      if (pair.indexOf("=") < 1) {
-        throw new AgCliError("invalid_usage", `invalid --label ${pair}`, {
-          hint: "Use --label key=value.",
-        });
+    if (!managedOnly) {
+      for (const row of summaryRows) {
+        if (seen.has(row.conversation_id)) {
+          continue;
+        }
+        if (!showAll && (row.killed === 1 || terminatedIds.has(row.conversation_id))) {
+          continue;
+        }
+        candidates.push({ conversationId: row.conversation_id, summary: row });
       }
     }
 
-    const callerId = flags.flags.has("children") ? currentCallerId(context.env) : undefined;
-    if (flags.flags.has("children") && callerId === undefined) {
-      throw new AgCliError(
-        "invalid_usage",
-        "missing_target: --children needs a caller conversation",
-        {
-          hint: "Run inside an Antigravity conversation or set AG_CLI_CALLER_ID.",
-        },
-      );
-    }
-
-    const statusFilter = flags.values.get("status");
-    if (
-      statusFilter !== undefined &&
-      !["idle", "working", "done", "blocked", "error"].includes(statusFilter)
-    ) {
-      throw new AgCliError(
-        "invalid_usage",
-        `--status expects idle|working|done|blocked|error, got ${statusFilter}`,
-      );
-    }
     const rowsOut: LsRow[] = [];
     for (const candidate of candidates) {
+      if (managedOnly && !managedMap.has(candidate.conversationId)) {
+        continue;
+      }
+      const managedRow = managedMap.get(candidate.conversationId);
+      if (
+        targetProjectId !== undefined &&
+        candidate.summary?.project_id !== targetProjectId &&
+        managedRow?.projectId !== targetProjectId
+      ) {
+        continue;
+      }
       const observation = observeConversation(paths, reader, candidate.conversationId, store);
       if (statusFilter !== undefined && observation.status !== statusFilter) {
         continue;
@@ -133,6 +159,9 @@ export async function runLsCommand(
         continue;
       }
       rowsOut.push(toLsRow(candidate, observation, labels));
+      if (limit !== undefined && rowsOut.length >= limit) {
+        break;
+      }
     }
 
     const mode = resolveMode({
@@ -164,6 +193,37 @@ export async function runLsCommand(
   } finally {
     reader?.close();
     store?.close();
+  }
+}
+
+function parsePositiveLimit(raw: string | undefined): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new AgCliError("invalid_usage", `--limit expects a positive integer, got ${raw}`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+async function resolveLsProjectFilter(
+  projectQuery: string,
+  paths: ResolvedPaths,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  try {
+    const client = await AgentApiClient.connect({
+      antigravityDir: paths.antigravityDir,
+      agentapiBin: paths.agentapiBin,
+      baseEnv: env,
+    });
+    const resolved = await client.resolveProject({ project: projectQuery });
+    return resolved === null ? projectQuery : resolved.id;
+  } catch (error) {
+    if (error instanceof AgCliError && error.kind === "daemon_unavailable") {
+      return projectQuery;
+    }
+    throw error;
   }
 }
 

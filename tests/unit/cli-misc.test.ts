@@ -7,6 +7,7 @@ import {
   initSummariesDb,
   type MockLanguageServer,
   type MockRpcOptions,
+  modelCatalogRpcResponse,
   projectRpcResponses,
   readTranscript,
   type Sandbox,
@@ -232,6 +233,71 @@ describe("projects command", () => {
   });
 });
 
+describe("models command", () => {
+  it("lists available models in json and tty formats", async () => {
+    const instance = await prepared(
+      modelCatalogRpcResponse([
+        {
+          modelId: "gemini-4-neon-high",
+          label: "Gemini 4 Neon (High)",
+          remainingFraction: 0.981,
+          resetTime: "2026-12-05T05:00:17Z",
+        },
+        {
+          modelId: "claude-opus-5-5-high",
+          label: "Claude Opus 5.5 (High)",
+        },
+      ]),
+    );
+
+    const jsonCtx = context(false, instance.env);
+    expect(await runCli(["models", "--json"], jsonCtx)).toBe(0);
+    expect(
+      stdoutJson<
+        Array<{
+          id: string;
+          label: string;
+          remainingFraction: number | null;
+          resetTime: string | null;
+        }>
+      >(jsonCtx),
+    ).toEqual([
+      {
+        id: "gemini-4-neon-high",
+        label: "Gemini 4 Neon (High)",
+        remainingFraction: 0.981,
+        resetTime: "2026-12-05T05:00:17Z",
+      },
+      {
+        id: "claude-opus-5-5-high",
+        label: "Claude Opus 5.5 (High)",
+        remainingFraction: null,
+        resetTime: null,
+      },
+    ]);
+
+    const ttyCtx = context(true, instance.env);
+    expect(await runCli(["models"], ttyCtx)).toBe(0);
+    const table = stdoutText(ttyCtx);
+    expect(table).toContain("ID");
+    expect(table).toContain("QUOTA");
+    expect(table).toContain("gemini-4-neon-high");
+    expect(table).toContain("98%");
+    expect(table).toContain("claude-opus-5-5-high");
+    expect(table).toContain("-");
+  });
+
+  it("rejects positional arguments and missing daemons", async () => {
+    const instance = await prepared();
+    const badArgs = context(false, instance.env);
+    expect(await runCli(["models", "extra"], badArgs)).toBe(2);
+
+    const offline = sandbox();
+    const noDaemon = context(false, offline.env);
+    expect(await runCli(["models", "--json"], noDaemon)).toBe(4);
+  });
+});
+
 describe("run with templates", () => {
   it("combines the template preamble with the prompt and honors template defaults", async () => {
     const instance = await prepared(
@@ -332,6 +398,7 @@ describe("schema command", () => {
       "kill",
       "rm",
       "interrupt",
+      "models",
       "projects",
       "templates",
       "events",
@@ -476,6 +543,7 @@ describe("schema command", () => {
     await outputRef(["get", "--json", "schema-run"], "getSnapshot");
     await outputRef(["ls", "--json"], "lsOutput");
     await outputRef(["label", "--json", "schema-run", "k=v"], "labelResult");
+    await outputRef(["models", "--json"], "modelsOutput");
     await outputRef(["projects", "--json"], "projectsOutput");
     await outputRef(["templates", "--json"], "templatesOutput");
     await outputRef(["status", "--json"], "statusReport");

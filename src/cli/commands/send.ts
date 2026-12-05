@@ -18,9 +18,22 @@ export async function runSendCommand(
   context: { env: Record<string, string | undefined>; stdout: StreamLike; stderr: StreamLike },
 ): Promise<number> {
   const flags = parseCommandFlags(args, {
-    booleans: ["force", "wait", "no-notify", "raw", "json"],
-    values: ["if", "timeout", "title"],
+    booleans: ["force", "wait", "no-notify", "raw", "json", "as-user"],
+    values: ["if", "timeout", "title", "model"],
   });
+  const title = flags.values.get("title");
+  const asUser = flags.flags.has("as-user");
+  const model = flags.values.get("model");
+  if (title !== undefined && asUser) {
+    throw new AgCliError("invalid_usage", "--title cannot be combined with --as-user");
+  }
+  if (model !== undefined && !asUser) {
+    throw new AgCliError("invalid_usage", "--model requires --as-user when sending a message");
+  }
+  const trimmedModel = model?.trim();
+  if (model !== undefined && (trimmedModel === undefined || trimmedModel.length === 0)) {
+    throw new AgCliError("invalid_usage", "--model requires a non-empty value");
+  }
   if (flags.positionals.length !== 2) {
     throw new AgCliError("invalid_usage", "send requires exactly a target and a message");
   }
@@ -85,7 +98,9 @@ export async function runSendCommand(
       });
       ticket = store.beginDelivery(resolved.conversationId, watermarkStep);
       await client.sendMessage(resolved.conversationId, message, {
-        title: flags.values.get("title"),
+        title,
+        asUser,
+        model: trimmedModel,
       });
       store.commitDelivery(resolved.conversationId, ticket);
     } catch (error) {

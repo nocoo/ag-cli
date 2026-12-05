@@ -121,6 +121,7 @@ export async function runReadCommand(
           (store?.listLabels(target.conversationId) ?? []).map((label) => [label.key, label.value]),
         ),
         status: observation.status,
+        model: observation.model,
         turn: turns.length,
         reply,
         turns: recentTurns.map((turn, index) => ({

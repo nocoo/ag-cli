@@ -124,6 +124,42 @@ export interface MockProjectFixture {
   resources?: unknown[];
 }
 
+export interface MockModelFixture {
+  modelId: string;
+  label: string;
+  remainingFraction?: number | null;
+  resetTime?: string | null;
+}
+
+export function modelCatalogRpcResponse(
+  models: MockModelFixture[],
+): NonNullable<MockRpcOptions["responses"]> {
+  return {
+    GetUserStatus: {
+      userStatus: {
+        cascadeModelConfigData: {
+          clientModelConfigs: models.map((model) => ({
+            modelId: model.modelId,
+            label: model.label,
+            ...(model.remainingFraction !== undefined || model.resetTime !== undefined
+              ? {
+                  quotaInfo: {
+                    ...(model.remainingFraction !== undefined && model.remainingFraction !== null
+                      ? { remainingFraction: model.remainingFraction }
+                      : {}),
+                    ...(model.resetTime !== undefined && model.resetTime !== null
+                      ? { resetTime: model.resetTime }
+                      : {}),
+                  },
+                }
+              : {}),
+          })),
+        },
+      },
+    },
+  };
+}
+
 export function projectRpcResponses(
   projects: MockProjectFixture[],
 ): NonNullable<MockRpcOptions["responses"]> {
@@ -350,7 +386,7 @@ function saveSummary(db, id, title, stepCount, status, notFullyIdle, lastUserInp
   ).run(id, title || "", "", stepCount, now, status, notFullyIdle, lastUserInputStep);
 }
 
-function runTurn(db, id, title, message) {
+function runTurn(db, id, title, message, model) {
   const inbound = lastStepIndex(id) + 1;
   appendStep(id, inbound, "USER_INPUT", "DONE", { content: message });
   sleep(DELAY_MS);
@@ -377,14 +413,16 @@ function runTurn(db, id, title, message) {
     tool_calls: [{ name: "read_file", status: "DONE", arguments: { path: "package.json" } }],
   });
   sleep(DELAY_MS);
+  const resolvedModel = model || process.env.AG_MOCK_AGENTAPI_MODEL || "";
   appendStep(id, inbound + 2, "PLANNER_RESPONSE", "DONE", {
     content: "Mock reply for: " + message,
     output_tokens: 128,
+    ...(resolvedModel ? { model: resolvedModel } : {}),
   });
   saveSummary(db, id, title, inbound + 3, "CASCADE_RUN_STATUS_IDLE", 0, inbound);
 }
 
-function parseFlags(argv, allowed) {
+function parseFlags(argv, allowed, booleans = []) {
   const flags = {};
   let i = 0;
   while (i < argv.length) {
@@ -399,11 +437,14 @@ function parseFlags(argv, allowed) {
     const raw = arg.startsWith("--") ? arg.slice(2) : arg.slice(1);
     const eq = raw.indexOf("=");
     const key = eq >= 0 ? raw.slice(0, eq) : raw;
-    if (!allowed.includes(key)) {
+    if (!allowed.includes(key) && !booleans.includes(key)) {
       process.stderr.write("flag provided but not defined: -" + key + "\\n");
       process.exit(2);
     }
-    if (eq >= 0) {
+    if (booleans.includes(key)) {
+      flags[key] = eq >= 0 ? raw.slice(eq + 1) !== "false" : true;
+      i += 1;
+    } else if (eq >= 0) {
       flags[key] = raw.slice(eq + 1);
       i += 1;
     } else if (i + 1 < argv.length) {
@@ -491,12 +532,20 @@ function main() {
         project: process.env.ANTIGRAVITY_PROJECT_ID || null,
       })
     );
-    runTurn(db, id, title, prompt);
+    runTurn(db, id, title, prompt, flags.model);
     emit({ conversationId: id });
     return;
   }
   if (command === "send-message") {
-    const { flags, positional } = parseFlags(rest, ["title"]);
+    const { flags, positional } = parseFlags(rest, ["title", "model"], ["as-user"]);
+    if (flags["as-user"] && flags.title !== undefined) {
+      emit({ error: "--title is not allowed with --as-user" });
+      process.exit(2);
+    }
+    if (flags.model !== undefined && !flags["as-user"]) {
+      emit({ error: "--model requires --as-user" });
+      process.exit(2);
+    }
     const id = positional[0];
     const content = positional[1] || "";
     const row = db
@@ -514,7 +563,7 @@ function main() {
       return;
     }
     const inbound = lastStepIndex(id) + 1;
-    runTurn(db, id, title, content);
+    runTurn(db, id, title, content, flags.model);
     emit({ conversationId: id, stepIndex: inbound });
     return;
   }

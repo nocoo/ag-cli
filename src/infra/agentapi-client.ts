@@ -16,6 +16,19 @@ export interface ProjectSummary {
   folderUris: string[];
 }
 
+export interface ModelSummary {
+  id: string;
+  label: string;
+  remainingFraction: number | null;
+  resetTime: string | null;
+}
+
+interface RawClientModelConfig {
+  modelId?: unknown;
+  label?: unknown;
+  quotaInfo?: { remainingFraction?: unknown; resetTime?: unknown } | null;
+}
+
 interface RawProjectResource {
   folderUri?: unknown;
   gitFolder?: { folderUri?: unknown } | null;
@@ -155,9 +168,25 @@ export class AgentApiClient {
   async sendMessage(
     conversationId: string,
     message: string,
-    options: { title?: string; projectId?: string } = {},
+    options: { title?: string; asUser?: boolean; model?: string; projectId?: string } = {},
   ): Promise<{ conversationId: string; stepIndex?: number }> {
+    if (options.title !== undefined && options.asUser) {
+      throw new AgCliError("invalid_usage", "--title cannot be combined with --as-user");
+    }
+    if (options.model !== undefined && !options.asUser) {
+      throw new AgCliError("invalid_usage", "--model requires --as-user when sending a message");
+    }
+    const trimmedModel = options.model?.trim();
+    if (options.model !== undefined && (trimmedModel === undefined || trimmedModel.length === 0)) {
+      throw new AgCliError("invalid_usage", "--model requires a non-empty value");
+    }
     const args = ["send-message"];
+    if (options.asUser) {
+      args.push("--as-user");
+    }
+    if (trimmedModel !== undefined) {
+      args.push("--model", trimmedModel);
+    }
     if (options.title !== undefined) {
       args.push("--title", options.title);
     }
@@ -345,6 +374,45 @@ export class AgentApiClient {
 
   async cancelCascadeInvocation(conversationId: string): Promise<void> {
     await this.rpc("CancelCascadeInvocation", { cascadeId: conversationId });
+  }
+
+  async listModels(): Promise<ModelSummary[]> {
+    const payload = await this.rpc<{
+      userStatus?: {
+        cascadeModelConfigData?: {
+          clientModelConfigs?: unknown;
+        } | null;
+      } | null;
+    }>("GetUserStatus", {});
+    const configs = payload.userStatus?.cascadeModelConfigData?.clientModelConfigs;
+    if (!Array.isArray(configs)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const models: ModelSummary[] = [];
+    for (const item of configs) {
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const config = item as RawClientModelConfig;
+      const id = typeof config.modelId === "string" ? config.modelId.trim() : "";
+      if (id.length === 0 || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const remainingFraction = config.quotaInfo?.remainingFraction;
+      const resetTime = config.quotaInfo?.resetTime;
+      models.push({
+        id,
+        label: typeof config.label === "string" ? config.label : "",
+        remainingFraction:
+          typeof remainingFraction === "number" && Number.isFinite(remainingFraction)
+            ? remainingFraction
+            : null,
+        resetTime: typeof resetTime === "string" ? resetTime : null,
+      });
+    }
+    return models;
   }
 }
 

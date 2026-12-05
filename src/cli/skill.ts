@@ -19,6 +19,7 @@ ag-cli run --bg --name ui-check --cwd /path/to/repo browser-verifier "Verify log
   your shell tool does not block while waiting.
 - Use \`--project <id|name>\` when multiple Antigravity projects share the same
   directory; run \`ag-cli projects\` to list registered project IDs, names, and folders.
+- Run \`ag-cli models\` to list available model IDs, tiers (\`flash\`, \`pro\`), and remaining quota.
 - Use \`--reuse --name <name>\` for persistent per-repo workers: if a live
   conversation with that name exists, \`ag-cli\` reuses its context via \`send-message\`;
   otherwise it creates a new one.
@@ -27,12 +28,13 @@ ag-cli run --bg --name ui-check --cwd /path/to/repo browser-verifier "Verify log
 ## Talk, wait, and collect results
 
 \`\`\`sh
-ag-cli ls                              # active ag-cli-managed conversations (--all: everything)
-ag-cli get ui-check                    # observed state, status, turn, tokens, artifacts
+ag-cli ls --managed --limit 20         # active ag-cli-managed conversations (--all: everything; --project: filter)
+ag-cli get ui-check                    # observed state, model, status, turn, tokens, artifacts
 ag-cli wait ui-check --timeout 300     # event-driven wait (never sleep or poll)
 ag-cli read ui-check                   # latest reply and artifact paths
 ag-cli read ui-check --steps --lines 30 # inspect thinking/tool trace
 ag-cli send --wait ui-check "Now check dark mode too"
+ag-cli send --as-user --model pro ui-check "Switch model for this follow-up"
 ag-cli interrupt ui-check              # cancel current turn, keep context
 \`\`\`
 

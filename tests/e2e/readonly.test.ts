@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   createSandbox,
   initSummariesDb,
   isolatedSubprocessEnv,
+  modelCatalogRpcResponse,
   projectRpcResponses,
   runAgentapi,
   type Sandbox,
@@ -72,9 +73,19 @@ describe("read-only e2e against dist/index.js", () => {
 
   it("reports daemon health in status --json", async () => {
     const mock = await startMockLanguageServer({
-      responses: projectRpcResponses([
-        { id: "proj-e2e", name: "e2e-proj", folderUris: ["file:///tmp/e2e-proj"] },
-      ]),
+      responses: {
+        ...projectRpcResponses([
+          { id: "proj-e2e", name: "e2e-proj", folderUris: ["file:///tmp/e2e-proj"] },
+        ]),
+        ...modelCatalogRpcResponse([
+          {
+            modelId: "gemini-4-neon-high",
+            label: "Gemini 4 Neon (High)",
+            remainingFraction: 0.95,
+            resetTime: "2026-12-05T05:00:00Z",
+          },
+        ]),
+      },
     });
     servers.push(mock);
     writeHubFile(instance, {
@@ -95,6 +106,17 @@ describe("read-only e2e against dist/index.js", () => {
     expect(projects.status).toBe(0);
     expect(JSON.parse(projects.stdout)).toEqual([
       { id: "proj-e2e", name: "e2e-proj", folderUris: ["file:///tmp/e2e-proj"] },
+    ]);
+
+    const models = await runCli(["models", "--json"]);
+    expect(models.status).toBe(0);
+    expect(JSON.parse(models.stdout)).toEqual([
+      {
+        id: "gemini-4-neon-high",
+        label: "Gemini 4 Neon (High)",
+        remainingFraction: 0.95,
+        resetTime: "2026-12-05T05:00:00Z",
+      },
     ]);
   });
 
@@ -150,5 +172,28 @@ describe("read-only e2e against dist/index.js", () => {
     const result = await runCli(["warp"]);
     expect(result.status).toBe(2);
     expect(JSON.parse(result.stderr)).toMatchObject({ error: { kind: "invalid_usage" } });
+  });
+
+  it("supports ls --limit and exits cleanly on broken stdout pipe (EPIPE)", async () => {
+    const limited = await runCli(["ls", "--limit", "1", "--json"]);
+    expect(limited.status).toBe(0);
+    expect(JSON.parse(limited.stdout)).toHaveLength(1);
+
+    const exit = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      const child = spawn("node", [cliBin, "schema"], {
+        env: { ...process.env, ...isolatedSubprocessEnv(), ...instance.env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      child.stdout.once("data", () => {
+        child.stdout.destroy();
+      });
+      child.on("close", (code) => resolve({ code, stderr }));
+    });
+    expect(exit.code).toBe(0);
+    expect(exit.stderr).not.toContain("EPIPE");
   });
 });

@@ -9,6 +9,7 @@ import { StateStore } from "../../src/infra/state-store";
 import {
   createSandbox,
   initSummariesDb,
+  projectRpcResponses,
   runAgentapi,
   type Sandbox,
   startMockLanguageServer,
@@ -1340,5 +1341,119 @@ describe("read command", () => {
     expect(payload.status).toBe("blocked");
     expect(payload.reply).toBe("");
     expect(payload.turns[0]?.reply).toBe("");
+  });
+});
+
+describe("ls filtering and model observation", () => {
+  it("filters ls with --managed, --project, and --limit", async () => {
+    const instance = sandbox();
+    const db = initSummariesDb(instance);
+    writeMockAgentapi(instance);
+    const server = await startMockLanguageServer({
+      responses: projectRpcResponses([
+        { id: "proj-alpha", name: "alpha", folderUris: ["file:///tmp/alpha"] },
+        { id: "proj-beta", name: "beta", folderUris: ["file:///tmp/beta"] },
+      ]),
+    });
+    openServers.push(server);
+    writeHubFile(instance, {
+      pid: process.pid,
+      httpPort: server.port,
+      httpsPort: server.port,
+      lsVersion: "2.38.0",
+      csrfToken: server.csrfToken,
+    });
+
+    const convA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const convB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const convC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const insert = db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, status, project_id, killed) VALUES (?, ?, 1, ?, '[]', 'CASCADE_RUN_STATUS_IDLE', ?, 0)",
+    );
+    insert.run(convA, "managed alpha", "2026-12-05T03:00:00Z", "proj-alpha");
+    insert.run(convB, "unmanaged alpha", "2026-12-05T02:00:00Z", "proj-alpha");
+    insert.run(convC, "managed beta", "2026-12-05T01:00:00Z", "proj-beta");
+    db.close();
+
+    const store = StateStore.open(join(instance.agCliHome, "state.db"), { create: true });
+    store.registerConversation(convA, { name: "a", projectId: "proj-alpha", model: "flash" });
+    store.registerConversation(convC, { name: "c", projectId: "proj-beta", model: "pro" });
+    store.markTerminated(convC);
+    store.close();
+
+    const managedCtx = context(false, instance.env);
+    expect(await runCli(["ls", "--managed", "--json"], managedCtx)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(managedCtx).map((r) => r.conversationId),
+    ).toEqual([convA]);
+
+    const managedAllCtx = context(false, instance.env);
+    expect(await runCli(["ls", "--managed", "--all", "--json"], managedAllCtx)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(managedAllCtx).map((r) => r.conversationId),
+    ).toEqual([convA, convC]);
+
+    const projectCtx = context(false, instance.env);
+    expect(await runCli(["ls", "--project", "alpha", "--json"], projectCtx)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(projectCtx).map((r) => r.conversationId),
+    ).toEqual([convA, convB]);
+
+    const limitCtx = context(false, instance.env);
+    expect(
+      await runCli(["ls", "--project", "proj-alpha", "--limit", "1", "--json"], limitCtx),
+    ).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(limitCtx).map((r) => r.conversationId),
+    ).toEqual([convA]);
+
+    const badLimit = context(false, instance.env);
+    expect(await runCli(["ls", "--limit", "0"], badLimit)).toBe(2);
+    const badProject = context(false, instance.env);
+    expect(await runCli(["ls", "--project", "  "], badProject)).toBe(2);
+    const unknownProject = context(false, instance.env);
+    expect(await runCli(["ls", "--project", "missing-proj"], unknownProject)).toBe(1);
+  });
+
+  it("falls back to direct projectId matching when daemon is offline for ls --project", async () => {
+    const instance = sandbox();
+    const db = initSummariesDb(instance);
+    const convA = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, status, project_id, killed) VALUES (?, ?, 1, ?, '[]', 'CASCADE_RUN_STATUS_IDLE', ?, 0)",
+    ).run(convA, "offline proj", "2026-12-05T03:00:00Z", "proj-offline");
+    db.close();
+
+    const ctx = context(false, instance.env);
+    expect(await runCli(["ls", "--project", "proj-offline", "--json"], ctx)).toBe(0);
+    expect(stdoutJson<Array<{ conversationId: string }>>(ctx).map((r) => r.conversationId)).toEqual(
+      [convA],
+    );
+  });
+
+  it("surfaces model from PLANNER_RESPONSE or managed state in get and read", async () => {
+    const instance = sandbox();
+    initSummariesDb(instance);
+    writeMockAgentapi(instance);
+    const created = runAgentapi(instance, [
+      "new-conversation",
+      "--model",
+      "gemini-4-neon-high",
+      "hi",
+    ]);
+    const conversationId = (JSON.parse(created.stdout) as { conversationId: string })
+      .conversationId;
+
+    const getCtx = context(false, instance.env);
+    expect(await runCli(["get", conversationId, "--json"], getCtx)).toBe(0);
+    expect(stdoutJson<{ model: string | null }>(getCtx).model).toBe("gemini-4-neon-high");
+
+    const getTty = context(true, instance.env);
+    expect(await runCli(["get", conversationId], getTty)).toBe(0);
+    expect(stdoutText(getTty)).toContain("model: gemini-4-neon-high");
+
+    const readCtx = context(false, instance.env);
+    expect(await runCli(["read", conversationId, "--json"], readCtx)).toBe(0);
+    expect(stdoutJson<{ model: string | null }>(readCtx).model).toBe("gemini-4-neon-high");
   });
 });

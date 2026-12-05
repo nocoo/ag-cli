@@ -99,6 +99,7 @@ const $DEFS = {
       shortId: nullableString,
       name: nullableString,
       title: nullableString,
+      model: nullableString,
       status: conversationStatus,
       turn: { type: "integer" },
       stepCount: { type: "integer" },
@@ -139,6 +140,7 @@ const $DEFS = {
       parentId: nullableString,
       labels: { type: "object" },
       status: conversationStatus,
+      model: nullableString,
       turn: { type: "integer" },
       reply: { type: "string" },
       turns: {
@@ -226,6 +228,19 @@ const $DEFS = {
       folderUris: { type: "array", items: { type: "string" } },
     },
     ["id", "name", "folderUris"],
+  ),
+  modelsOutput: {
+    type: "array",
+    items: { $ref: "#/$defs/modelRow" },
+  },
+  modelRow: objectSchema(
+    {
+      id: { type: "string" },
+      label: { type: "string" },
+      remainingFraction: { type: ["number", "null"] },
+      resetTime: nullableString,
+    },
+    ["id", "label", "remainingFraction", "resetTime"],
   ),
   labelResult: objectSchema(
     {
@@ -385,6 +400,8 @@ export const CLI_SCHEMA = {
             { name: "--wait", kind: "boolean" },
             { name: "--timeout", kind: "integer", default: 180 },
             { name: "--title", kind: "string" },
+            { name: "--as-user", kind: "boolean" },
+            { name: "--model", kind: "string" },
             { name: "--no-notify", kind: "boolean" },
             { name: "--raw", kind: "boolean" },
             { name: "--json", kind: "boolean" },
@@ -417,6 +434,9 @@ export const CLI_SCHEMA = {
           "",
           [
             { name: "--all", kind: "boolean" },
+            { name: "--managed", kind: "boolean" },
+            { name: "--project", kind: "string" },
+            { name: "--limit", kind: "integer" },
             { name: "--label", kind: "repeat" },
             { name: "--children", kind: "boolean" },
             {
@@ -440,6 +460,7 @@ export const CLI_SCHEMA = {
         ),
         interrupt: commandSchema("<c>", [{ name: "--json", kind: "boolean" }], "controlResult"),
         projects: commandSchema("", [{ name: "--json", kind: "boolean" }], "projectsOutput"),
+        models: commandSchema("", [{ name: "--json", kind: "boolean" }], "modelsOutput"),
         templates: commandSchema("", [{ name: "--json", kind: "boolean" }], "templatesOutput"),
         events: commandSchema(
           "",

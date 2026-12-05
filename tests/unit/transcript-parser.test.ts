@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   aggregateTelemetry,
   hasPendingToolCalls,
+  latestModel,
   latestReply,
   maxStepIndex,
   mergeFullSteps,
@@ -272,5 +273,21 @@ describe("latestReply", () => {
 
   it("returns undefined without any planner response", () => {
     expect(latestReply([step({ step_index: 0 })])).toBeUndefined();
+  });
+});
+
+describe("latestModel", () => {
+  it("returns the latest non-empty model from PLANNER_RESPONSE steps", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({ step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-low" }),
+      step({ step_index: 2, type: "PLANNER_RESPONSE", model: "" }),
+      step({ step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }),
+    ];
+    expect(latestModel(steps)).toBe("gemini-4-neon-high");
+  });
+
+  it("returns null when no planner response carries a model", () => {
+    expect(latestModel([step({ step_index: 0, type: "PLANNER_RESPONSE" })])).toBeNull();
   });
 });

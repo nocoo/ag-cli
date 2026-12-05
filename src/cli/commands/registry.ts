@@ -4,6 +4,7 @@ import { deriveConversationStatus, type StateFacts } from "../../domain/state-ma
 import type { ManagedConversation, TargetRegistry } from "../../domain/target-resolver";
 import {
   aggregateTelemetry,
+  latestModel,
   parseTranscriptText,
   segmentTurns,
   type TranscriptStep,
@@ -25,6 +26,7 @@ export interface ConversationObservation {
   conversationId: string;
   summary: ConversationSummaryRow | undefined;
   managed: ReturnType<StateStore["findByConversationId"]>;
+  model: string | null;
   steps: TranscriptStep[];
   turns: TranscriptTurn[];
   telemetry: TranscriptTelemetry;
@@ -153,6 +155,7 @@ export function observeConversation(
     conversationId,
     summary,
     managed,
+    model: latestModel(steps) ?? managed?.model ?? null,
     steps,
     turns,
     telemetry: aggregateTelemetry(steps),

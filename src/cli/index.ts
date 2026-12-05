@@ -4,6 +4,7 @@ import { runEventsCommand } from "./commands/events";
 import { runGetCommand } from "./commands/get";
 import { runLabelCommand } from "./commands/label";
 import { runLsCommand } from "./commands/ls";
+import { runModelsCommand } from "./commands/models";
 import { runProjectsCommand } from "./commands/projects";
 import { runReadCommand } from "./commands/read";
 import { runRunCommand } from "./commands/run";
@@ -50,6 +51,7 @@ More
   status                      Inspect Antigravity daemon, database, and agentapi health
   events                      Follow state and step changes live (JSON Lines when piped)
   projects                    List registered Antigravity projects
+  models                      List available Antigravity models and quota
   templates                   List templates (~/.config/ag-cli/templates)
   schema                      Print the CLI/API JSON Schema
 
@@ -158,6 +160,9 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
     }
     if (command === "projects") {
       return await runProjectsCommand(args, context);
+    }
+    if (command === "models") {
+      return await runModelsCommand(args, context);
     }
     if (command === "templates") {
       return await runTemplatesCommand(args, context);
