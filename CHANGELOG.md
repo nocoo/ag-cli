@@ -2,6 +2,20 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.3.0] - 2026-12-05
+
+### Added
+- `ag-cli models [--json]` read-only command querying `GetUserStatus` RPC for Antigravity model IDs, labels, remaining quota fractions, and quota reset timestamps.
+- `ag-cli ls --managed`, `--project <id|name>` (with offline direct ID fallback), and `--limit <N>` options filtering candidates before reading transcripts.
+- `ag-cli send --as-user` and `--model <tier|id>` passthrough to `agentapi send-message` (enforcing mutual exclusion with `--title` and requiring `--as-user` for `--model`).
+- `model` field in `ag-cli get` and `ag-cli read --json` payloads derived from the latest `PLANNER_RESPONSE.model` step or managed state fallback.
+
+### Fixed
+- Handled `EPIPE` stream errors on `process.stdout` and `process.stderr` with clean exit `0` when downstream pipes (`head`, `jq`, etc.) close early.
+
+### Changed
+- Updated protocol docs and built-in `ag-cli --skill` manual examples to Antigravity `2.38.0` model IDs and new CLI flags.
+
 ## [0.2.0] - 2026-11-22
 
 ### Added
