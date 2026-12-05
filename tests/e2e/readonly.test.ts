@@ -13,6 +13,7 @@ import {
   startMockLanguageServer,
   writeHubFile,
   writeMockAgentapi,
+  writeMockNpm,
 } from "../helpers/sandbox";
 
 const cliBin = join(process.cwd(), "dist", "index.js");
@@ -195,5 +196,21 @@ describe("read-only e2e against dist/index.js", () => {
     });
     expect(exit.code).toBe(0);
     expect(exit.stderr).not.toContain("EPIPE");
+  });
+
+  it("prints version and runs update --check against dist/index.js", async () => {
+    const ver = await runCli(["--version"]);
+    expect(ver.status).toBe(0);
+    expect(ver.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+
+    const mockNpm = writeMockNpm(instance, { latestVersion: "9.9.9" });
+    const check = await runCli(["update", "--check", "--json"], { AG_CLI_NPM_BIN: mockNpm });
+    expect(check.status).toBe(0);
+    expect(JSON.parse(check.stdout)).toMatchObject({
+      package: "@nocoo/ag",
+      latestVersion: "9.9.9",
+      updateAvailable: true,
+      updated: false,
+    });
   });
 });

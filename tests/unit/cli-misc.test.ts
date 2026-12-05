@@ -14,6 +14,7 @@ import {
   startMockLanguageServer,
   writeHubFile,
   writeMockAgentapi,
+  writeMockNpm,
 } from "../helpers/sandbox";
 
 const active: Sandbox[] = [];
@@ -403,6 +404,7 @@ describe("schema command", () => {
       "templates",
       "events",
       "status",
+      "update",
     ]) {
       expect(commands[expected]).toBeDefined();
     }
@@ -547,6 +549,10 @@ describe("schema command", () => {
     await outputRef(["projects", "--json"], "projectsOutput");
     await outputRef(["templates", "--json"], "templatesOutput");
     await outputRef(["status", "--json"], "statusReport");
+    const mockNpm = writeMockNpm(instance, { latestVersion: "0.4.0" });
+    const updateCtx = context(false, { ...instance.env, AG_CLI_NPM_BIN: mockNpm });
+    expect(await runCli(["update", "--check", "--json"], updateCtx)).toBe(0);
+    validate({ $ref: "#/$defs/updateResult" }, stdoutJson(updateCtx), "updateResult");
     await outputRef(["kill", "--json", "schema-run"], "controlResult");
     await outputRef(["interrupt", "--json", conversationId], "controlResult");
     await outputRef(["rm", "--json", shortId], "controlResult");
@@ -574,5 +580,75 @@ describe("--skill", () => {
       expect(text).toContain("ag-cli wait");
       expect(text).toContain("ag-cli read");
     }
+  });
+});
+
+describe("--version and update command", () => {
+  it("prints installed package version for --version, -v, and version", async () => {
+    const { readFileSync } = await import("node:fs");
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as {
+      version: string;
+    };
+    const instance = await prepared();
+    for (const args of [["--version"], ["-v"], ["-V"], ["version"]]) {
+      const ctx = context(false, instance.env);
+      expect(await runCli(args, ctx)).toBe(0);
+      expect(stdoutText(ctx).trim()).toBe(pkg.version);
+    }
+  });
+
+  it("checks and performs npm updates in json and tty formats", async () => {
+    const instance = await prepared();
+    const mockNpm = writeMockNpm(instance, { latestVersion: "9.9.9" });
+    const env = { ...instance.env, AG_CLI_NPM_BIN: mockNpm };
+
+    const checkJson = context(false, env);
+    expect(
+      await runCli(
+        ["update", "--check", "--registry", "https://mirrors.cloud.tencent.com/npm/", "--json"],
+        checkJson,
+      ),
+    ).toBe(0);
+    expect(
+      stdoutJson<{
+        package: string;
+        latestVersion: string;
+        updateAvailable: boolean;
+        updated: boolean;
+        registry: string | null;
+      }>(checkJson),
+    ).toMatchObject({
+      package: "@nocoo/ag",
+      latestVersion: "9.9.9",
+      updateAvailable: true,
+      updated: false,
+      registry: "https://mirrors.cloud.tencent.com/npm/",
+    });
+
+    const checkTty = context(true, env);
+    expect(await runCli(["update", "--check"], checkTty)).toBe(0);
+    expect(stdoutText(checkTty)).toContain("Update available");
+    expect(stdoutText(checkTty)).toContain("9.9.9");
+
+    const installTty = context(true, env);
+    expect(await runCli(["update"], installTty)).toBe(0);
+    expect(stdoutText(installTty)).toContain("Updated @nocoo/ag");
+    expect(stdoutText(installTty)).toContain("9.9.9");
+
+    const upToDateBin = writeMockNpm(instance, {
+      viewVersions: { latest: "0.0.1" },
+    });
+    const upToDateTty = context(true, { ...instance.env, AG_CLI_NPM_BIN: upToDateBin });
+    expect(await runCli(["update", "--check"], upToDateTty)).toBe(0);
+    expect(stdoutText(upToDateTty)).toContain("already up to date");
+  });
+
+  it("rejects invalid arguments, registries, and version strings for update", async () => {
+    const instance = await prepared();
+    expect(await runCli(["update", "extra"], context(false, instance.env))).toBe(2);
+    expect(
+      await runCli(["update", "--registry", "ftp://bad.example"], context(false, instance.env)),
+    ).toBe(2);
+    expect(await runCli(["update", "--version", "1.0.0;rm"], context(false, instance.env))).toBe(2);
   });
 });

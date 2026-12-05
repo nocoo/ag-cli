@@ -11,10 +11,12 @@ import { runRunCommand } from "./commands/run";
 import { runSendCommand } from "./commands/send";
 import { runStatusCommand } from "./commands/status";
 import { runTemplatesCommand } from "./commands/templates";
+import { runUpdateCommand } from "./commands/update";
 import { runWaitCommand } from "./commands/wait";
 import { emitError, emitJson, emitText, resolveMode, type StreamLike } from "./format";
 import { CLI_SCHEMA } from "./schema";
 import { skillManual } from "./skill";
+import { PACKAGE_VERSION } from "./version";
 
 export interface CliContext {
   stdout: StreamLike;
@@ -53,9 +55,10 @@ More
   projects                    List registered Antigravity projects
   models                      List available Antigravity models and quota
   templates                   List templates (~/.config/ag-cli/templates)
+  update                      Check or install @nocoo/ag updates from npm
   schema                      Print the CLI/API JSON Schema
 
-Run ag-cli --skill for the embedded agent manual.
+Run ag-cli --version for version info or ag-cli --skill for the embedded manual.
 
 <c> is a target like c7, a name (clip-worker), a UUID prefix, or a full UUID.
 Piped output is JSON except run (text summary) and read (Markdown reply).
@@ -119,6 +122,10 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
       emitText(context.stdout, USAGE);
       return 0;
     }
+    if (command === "--version" || command === "-v" || command === "-V" || command === "version") {
+      emitText(context.stdout, PACKAGE_VERSION);
+      return 0;
+    }
     if (command === "--skill" || command === "skill") {
       emitText(context.stdout, skillManual());
       return 0;
@@ -166,6 +173,9 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
     }
     if (command === "templates") {
       return await runTemplatesCommand(args, context);
+    }
+    if (command === "update") {
+      return await runUpdateCommand(args, context);
     }
     if (command === "ls") {
       return await runLsCommand(args, context);

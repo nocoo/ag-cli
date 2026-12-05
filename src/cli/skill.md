@@ -77,3 +77,4 @@ ag-cli kill <c> && ag-cli rm <c>       # mark terminated and unregister alias
 ```
 
 `ag-cli rm` never deletes Antigravity's underlying `/brain/` artifacts unless `--purge-brain` is passed.
+Run `ag-cli update [--check] [--registry <url>]` to check or install `@nocoo/ag` updates from npm (`ag-cli --version` prints the current version).

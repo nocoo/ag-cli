@@ -626,3 +626,73 @@ export function readMockAgentapiCalls(sandbox: Sandbox): Array<{
     .filter((line) => line.length > 0)
     .map((line) => JSON.parse(line));
 }
+
+export interface MockNpmOptions {
+  latestVersion?: string;
+  viewVersions?: Record<string, string>;
+  viewFail?: { code?: number; stderr: string };
+  installFail?: { code?: number; stderr: string };
+}
+
+export function writeMockNpm(sandbox: Sandbox, options: MockNpmOptions = {}): string {
+  const binPath = join(sandbox.root, "bin", "mock-npm");
+  const logPath = join(sandbox.root, "mock-npm-calls.jsonl");
+  const config = JSON.stringify({
+    logPath,
+    latestVersion: options.latestVersion ?? "0.3.0",
+    viewVersions: options.viewVersions ?? {},
+    viewFail: options.viewFail ?? null,
+    installFail: options.installFail ?? null,
+  });
+  const script = `#!/usr/bin/env node
+"use strict";
+const { appendFileSync } = require("node:fs");
+const cfg = ${config};
+const argv = process.argv.slice(2);
+appendFileSync(cfg.logPath, JSON.stringify({ argv, envRegistry: process.env.NPM_CONFIG_REGISTRY || process.env.npm_config_registry || null }) + "\\n");
+
+const sub = argv[0];
+if (sub === "view") {
+  if (cfg.viewFail) {
+    process.stderr.write(cfg.viewFail.stderr + "\\n");
+    process.exit(cfg.viewFail.code || 1);
+  }
+  const spec = argv[1] || "";
+  const atIndex = spec.lastIndexOf("@");
+  const tag = atIndex > 0 ? spec.slice(atIndex + 1) : "latest";
+  const resolved = Object.prototype.hasOwnProperty.call(cfg.viewVersions, tag)
+    ? cfg.viewVersions[tag]
+    : (tag === "latest" ? cfg.latestVersion : tag);
+  if (resolved) {
+    process.stdout.write(resolved + "\\n");
+  }
+  process.exit(0);
+}
+if (sub === "install") {
+  if (cfg.installFail) {
+    process.stderr.write(cfg.installFail.stderr + "\\n");
+    process.exit(cfg.installFail.code || 1);
+  }
+  process.stdout.write("changed 2 packages in 1s\\n");
+  process.exit(0);
+}
+process.stderr.write("mock-npm: unexpected command " + String(sub) + "\\n");
+process.exit(2);
+`;
+  writeFileSync(binPath, script, { mode: 0o755 });
+  return binPath;
+}
+
+export function readMockNpmCalls(sandbox: Sandbox): Array<{
+  argv: string[];
+  envRegistry: string | null;
+}> {
+  const path = join(sandbox.root, "mock-npm-calls.jsonl");
+  if (!existsSync(path)) {
+    return [];
+  }
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+}

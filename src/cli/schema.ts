@@ -290,6 +290,17 @@ const $DEFS = {
     },
     ["daemon", "summaries", "agentapi", "stateDb"],
   ),
+  updateResult: objectSchema(
+    {
+      package: { type: "string" },
+      currentVersion: { type: "string" },
+      latestVersion: { type: "string" },
+      updateAvailable: { type: "boolean" },
+      updated: { type: "boolean" },
+      registry: nullableString,
+    },
+    ["package", "currentVersion", "latestVersion", "updateAvailable", "updated", "registry"],
+  ),
   event: objectSchema(
     {
       type: { enum: ["created", "status", "step", "turn", "artifact", "heartbeat"] },
@@ -474,6 +485,17 @@ export const CLI_SCHEMA = {
           "event",
         ),
         status: commandSchema("", [{ name: "--json", kind: "boolean" }], "statusReport"),
+        update: commandSchema(
+          "",
+          [
+            { name: "--check", kind: "boolean" },
+            { name: "--version", kind: "string" },
+            { name: "--registry", kind: "string" },
+            { name: "--force", kind: "boolean" },
+            { name: "--json", kind: "boolean" },
+          ],
+          "updateResult",
+        ),
       },
     },
   },
