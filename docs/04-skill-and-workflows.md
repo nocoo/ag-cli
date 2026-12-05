@@ -126,7 +126,7 @@ pi (running in hc terminal t7)
 # 1. 一行完成"查库复用或新建 + 绑定工作区 + 打标签 + 注入回调信封 + 记录水位线"
 ag-cli run --bg --reuse \
   --name "deps-clip" \
-  --model gemini-3.8-flash-medium \
+  --model gemini-4-neon-medium \
   --cwd "/Users/nocoo/workspace/personal/clip" \
   --label workflow=deps-fix --label repo=clip \
   "请按 hc-coding-review 规范升级 #236 和 #237，生成报告并创建合并 PR。"

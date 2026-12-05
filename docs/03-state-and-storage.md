@@ -157,7 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_labels_kv ON labels(key, value);
 ---
 name: browser-verifier
 description: Run UI verification in Antigravity built-in browser and report screenshots
-model: gemini-3.8-flash-medium
+model: gemini-4-neon-medium
 profile: verifier
 cwd: /Users/nocoo/workspace/personal/clip
 ---

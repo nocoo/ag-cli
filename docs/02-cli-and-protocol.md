@@ -31,6 +31,7 @@ Talk & Wait
   wait [c]                    Wait until done, blocked, or error (--children: any|all)
 
 More
+  models                      List available Antigravity models and quota
   projects                    List registered Antigravity projects
   templates                   List templates (~/.config/ag-cli/templates)
   events                      Follow state and step changes live (JSON Lines when piped)
@@ -49,7 +50,7 @@ Agent? Run: ag-cli --skill
 | --- | --- | --- | --- |
 | `ag-cli run` | 等待时实时进度；结束输出摘要文本 | 同步时输出最终结果文本；`--bg` 时输出单行摘要 | 始终输出完整 JSON 对象 |
 | `ag-cli read` | 格式化输出 Markdown 回复与 Artifacts 路径 | 仅输出纯净回复正文（方便重定向到文件或管道） | 输出包含 `reply`、`artifacts`、`steps`、`telemetry` 的完整 JSON |
-| `ag-cli ls` / `ag-cli get` / `ag-cli status` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
+| `ag-cli ls` / `ag-cli get` / `ag-cli status` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
 | `ag-cli events` | 人类可读的事件时间线 | 逐行输出 JSON Lines（NDJSON） | 逐行输出 JSON Lines（NDJSON） |
 
 ### 1.2 NPM 包名与 CLI 命令名实测及决议（D2）
@@ -108,7 +109,7 @@ Usage: ag-cli run [OPTIONS] [TEMPLATE_OR_PROMPT] [PROMPT]
 | `--reuse` | boolean | `false` | 必须与 `--name` 联用：若同名且未终止（`killed = 0`）的会话已存在，**直接复用**该会话并通过 `send-message` 派发本轮任务（彻底替代手工查 SQL）；若不存在则新建并绑定该名称 |
 | `--cwd <DIR>` | path | 当前工作目录 | 目标工作目录；未传 `--project` 时自动匹配 Antigravity 中绑定该路径的唯一项目并注入 `ANTIGRAVITY_PROJECT_ID`（若多个项目共用同一目录，报 `ambiguous_target` 并列出候选 ID 与名称），同时在首条消息上下文标注工作路径 |
 | `--project <ID\|NAME>` | string | 无 | 显式绑定目标 Antigravity 项目（支持精确 UUID 或精确项目名），优先级高于模板 `project` 与 `--cwd` 自动匹配。完整解析顺序：`--project` > 模板 `project` > `--cwd` 唯一匹配 > 仅当未显式指定 `--project` 与 `--cwd` 时回退环境变量 `ANTIGRAVITY_PROJECT_ID` |
-| `--model <MODEL>` | string | `flash` | 模型档位或精确 ID，如 `flash`、`flash_lite`、`pro`、`gemini-3.8-flash-medium` |
+| `--model <MODEL>` | string | `flash` | 模型档位或精确 ID，如 `flash`、`flash_lite`、`pro`、`gemini-4-neon-medium` |
 | `--profile <PROFILE>` | string | 无 | 透传给 `agentapi new-conversation --profile` |
 | `--title <TITLE>` | string | 自动生成 | 在 Antigravity 侧边栏显示的会话标题（未传时优先取 `--name`，否则截断 prompt 前 40 字符） |
 | `--label <K=V>` | string[] | `[]` | 可重复传参，为会话打标签（如 `--label task=deps-fix --label repo=clip`） |
@@ -128,7 +129,7 @@ Usage: ag-cli run [OPTIONS] [TEMPLATE_OR_PROMPT] [PROMPT]
   "name": "deps-clip",
   "title": "deps-clip",
   "reused": false,
-  "model": "gemini-3.8-flash-medium",
+  "model": "gemini-4-neon-medium",
   "projectId": "e80ab9ca-b14a-4dc9-9c0c-e6a931f333e4",
   "cwd": "/Users/nocoo/workspace/personal/clip",
   "watermarkStep": 0,
@@ -153,7 +154,9 @@ Usage: ag-cli send [OPTIONS] <C> <TEXT>
 | `--force` | boolean | 允许向当前处于 `blocked`（等待人工确认/回答问题）状态的会话发送消息 |
 | `--wait` | boolean | 发送后同步阻塞等待本轮执行完成（等价于发送后立即执行 `ag-cli wait <C>`） |
 | `--timeout <SEC>` | integer | 配合 `--wait` 使用，默认 `180` 秒 |
-| `--title <TITLE>` | string | 透传 `agentapi send-message --title` |
+| `--title <TITLE>` | string | 透传 `agentapi send-message --title`（与 `--as-user` 互斥） |
+| `--as-user` | boolean | 透传 `agentapi send-message --as-user`（仅 sidecar / 定时任务可用；以用户身份投递消息） |
+| `--model <MODEL>` | string | 配合 `--as-user` 使用，透传 `agentapi send-message --model` 指定续聊模型 |
 | `--no-notify` / `--raw` | boolean | 同 `ag-cli run` |
 | `--json` | boolean | 输出发送回执 JSON（含更新后的 `watermarkStep`） |
 
@@ -215,7 +218,7 @@ Usage: ag-cli read [OPTIONS] [C]
 | `--lines <N>` | integer | `50` | 配合 `--steps` 使用，限制最近输出条数 |
 | `--full` | boolean | `false` | 自动关联读取 `transcript_full.jsonl`，恢复在 `transcript.jsonl` 中被 `truncated_fields` 截断的长文本 |
 | `--artifact <NAME>` | string | 无 | 直接读取 `~/.gemini/antigravity/brain/<conv_id>/<NAME>` 文件正文 |
-| `--json` | boolean | 自动 | 输出完整 JSON（含 `turns[]`, `artifacts[]`, `telemetry`） |
+| `--json` | boolean | 自动 | 输出完整 JSON（含 `model`, `turns[]`, `artifacts[]`, `telemetry`） |
 
 **`ag-cli read <c>` 默认人类可读输出示例**：
 
@@ -236,6 +239,7 @@ Artifacts (1):
   "shortId": "c12",
   "conversationId": "990014f6-f6d1-4567-adcf-6182cead394c",
   "name": "deps-clip",
+  "model": "gemini-4-neon-high",
   "status": "done",
   "turn": 2,
   "reply": "已完成 `nocoo/clip` 的依赖批量升级...",
@@ -261,11 +265,11 @@ Artifacts (1):
 ### 3.5 `ag-cli ls` / `ag-cli get` / `ag-cli label` / `ag-cli kill` / `ag-cli rm` / `ag-cli interrupt`
 
 - **`ag-cli ls [OPTIONS]`**：
-  - 默认展示所有由 `ag-cli` 管理或活跃中的会话（`--all` 展示 Antigravity 库中所有历史与非托管会话）。
-  - 支持 `--label <K=V>`（可多次叠加 AND 过滤）、`--children`（仅看当前 caller 子会话）、`--status <idle|working|done|blocked|error>`。
+  - 默认展示所有由 `ag-cli` 管理或活跃中的会话（`--all` 展示 Antigravity 库中所有历史与非托管会话；`--managed` 仅看 `ag-cli` 托管会话）。
+  - 支持 `--label <K=V>`（可多次叠加 AND 过滤）、`--children`（仅看当前 caller 子会话）、`--status <idle|working|done|blocked|error>`、`--project <ID|NAME>`（按项目精确过滤）及 `--limit <N>`（限制最多返回条数）。
   - TTY 表格列：`SHORT` | `NAME` | `STATUS` | `TURN` | `STEPS` | `TITLE` | `PROJECT/CWD` | `UPDATED`。
 - **`ag-cli get [C]`**：
-  - 展示单条会话完整观测快照（ID、别名、标题、推导状态、父会话、Labels、Token 累加、Watermark、Artifact 列表、最新错误详情）。
+  - 展示单条会话完整观测快照（ID、别名、标题、实际模型 `model`（取自最新 `PLANNER_RESPONSE.model`，回退受管 `model`）、推导状态、父会话、Labels、Token 累加、Watermark、Artifact 列表、最新错误详情）。
 - **`ag-cli label <C> <K=V>...`**：
   - 写入或删除（`key=`）`state.db` 中的标签，支持同名覆盖。
 - **`ag-cli interrupt <C>`**：
@@ -277,11 +281,13 @@ Artifacts (1):
 
 ---
 
-### 3.6 `ag-cli events` / `ag-cli projects` / `ag-cli templates` / `ag-cli status` / `ag-cli schema` / `ag-cli --skill`
+### 3.6 `ag-cli events` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli status` / `ag-cli schema` / `ag-cli --skill`
 
 - **`ag-cli events [OPTIONS]`**：
   - 过滤参数：`--target <C>`、`--children-of <C>`、`--label <K=V>`。
   - 持续输出事件流（Piped / `--json` 下为 NDJSON）：`created`、`status`、`step`、`turn`、`artifact`、`heartbeat`（每 15s）。
+- **`ag-cli models [--json]`**：
+  - 连接本机 `language_server` daemon，调用 `GetUserStatus` 解析可用模型目录与实时配额（`id`、`label`、`remainingFraction`、`resetTime`）。
 - **`ag-cli projects [--json]`**：
   - 连接本机 `language_server` daemon，调用 `ListProjects` 与 `ReadProject({ id })` 列出当前注册的 Antigravity 项目（输出字段 `id`、`name`、`folderUris`），便于在共用目录的多项目场景中查询 `--project` 目标。
 - **`ag-cli templates`**：
