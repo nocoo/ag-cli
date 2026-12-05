@@ -36,7 +36,10 @@ More
   templates                   List templates (~/.config/ag-cli/templates)
   events                      Follow state and step changes live (JSON Lines when piped)
   status                      Inspect Antigravity daemon, database, and agentapi health
+  update                      Check or install @nocoo/ag updates from npm
   schema                      Print the CLI/API JSON Schema
+
+Run ag-cli --version for the installed version, or ag-cli --skill for the embedded manual.
 
 <c> is a target like c7, a name (clip-worker), a UUID prefix, or a full UUID.
 Piped output is JSON except `run` (text status/summary) and `read` (Markdown reply).
@@ -50,7 +53,7 @@ Agent? Run: ag-cli --skill
 | --- | --- | --- | --- |
 | `ag-cli run` | 等待时实时进度；结束输出摘要文本 | 同步时输出最终结果文本；`--bg` 时输出单行摘要 | 始终输出完整 JSON 对象 |
 | `ag-cli read` | 格式化输出 Markdown 回复与 Artifacts 路径 | 仅输出纯净回复正文（方便重定向到文件或管道） | 输出包含 `reply`、`artifacts`、`steps`、`telemetry` 的完整 JSON |
-| `ag-cli ls` / `ag-cli get` / `ag-cli status` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
+| `ag-cli ls` / `ag-cli get` / `ag-cli status` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` / `ag-cli update` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
 | `ag-cli events` | 人类可读的事件时间线 | 逐行输出 JSON Lines（NDJSON） | 逐行输出 JSON Lines（NDJSON） |
 
 ### 1.2 NPM 包名与 CLI 命令名实测及决议（D2）
@@ -281,7 +284,7 @@ Artifacts (1):
 
 ---
 
-### 3.6 `ag-cli events` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli status` / `ag-cli schema` / `ag-cli --skill`
+### 3.6 `ag-cli events` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli status` / `ag-cli update` / `ag-cli schema` / `ag-cli --version` / `ag-cli --skill`
 
 - **`ag-cli events [OPTIONS]`**：
   - 过滤参数：`--target <C>`、`--children-of <C>`、`--label <K=V>`。
@@ -294,6 +297,11 @@ Artifacts (1):
   - 扫描 `~/.config/ag-cli/templates/*.md`，支持 YAML frontmatter 字段 `name`、`description`、`model`、`profile`、`cwd`、`project`、`notify`、`raw`、`timeout`，输出模板列表与默认配置。
 - **`ag-cli status`**（别名 `ag-cli doctor`）：
   - 检查：① `~/.gemini/antigravity/daemon/hub_*.json` 是否存在且 PID 存活、`/healthz` 是否可达；② `conversation_summaries.db` 是否可读；③ `~/.gemini/antigravity/bin/agentapi` 是否存在可执行；④ `state.db` 状态。
+- **`ag-cli update [--check] [--version <VER>] [--registry <URL>] [--force] [--json]`**：
+  - 调用 `npm view @nocoo/ag@<spec> version` 查询目标版本（默认 `latest`；若指定 `--registry` 或环境中存在 `NPM_CONFIG_REGISTRY`/`npm_config_registry`，按显式指定源查询；默认附带 `--prefer-online` 避免读取过期缓存）。
+  - 传入 `--check` 或当前版本已是最新（未传 `--force`）时仅返回对比结果（`package`、`currentVersion`、`latestVersion`、`updateAvailable`、`updated: false`、`registry`）；需要升级或传入 `--force` 时执行 `npm install -g @nocoo/ag@<latestVersion>`。
+- **`ag-cli --version`**（别名 `-v`、`-V`、`version`）：
+  - 打印当前已安装 `package.json` 的版本号。
 - **`ag-cli schema`**：
   - 输出全量命令参数与 JSON 返回结构的 JSON Schema / OpenRPC 描述文档，方便外部工具自动生成客户端绑定。
 - **`ag-cli --skill`**：
