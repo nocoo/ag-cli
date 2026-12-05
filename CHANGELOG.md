@@ -2,6 +2,12 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.3.1] - 2026-12-05
+
+### Added
+- `ag-cli update [--check] [--version <VER>] [--registry <URL>] [--force] [--json]` command to check for and install `@nocoo/ag` updates from npm with semver/prerelease comparison and explicit `--registry` / `NPM_CONFIG_REGISTRY` support.
+- `ag-cli --version` (`-v`, `-V`, `version`) printing the installed package version.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

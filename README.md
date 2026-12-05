@@ -12,7 +12,7 @@
 
 - **会话管理**：`run`（支持 `--bg` 后台派发、`--name` 与 `--reuse` 复用、`--project` 显式绑定项目）、`ls`（支持 `--managed`、`--project`、`--limit` 过滤）、`get`、`read`（均含 `model` 字段）、`kill`、`rm`、`label`。
 - **对话与等待**：`send`（支持 `--wait`、`--as-user` 与 `--model`）、`interrupt`、`wait`（支持 `--children any|all` 等待子会话）。
-- **可观测性与协议**：`events` 实时事件流（管道输出为 NDJSON）、`models` 可用模型与实时配额列表、`projects` 已注册项目列表、`templates` 模板列表、`status` 运行环境体检、`schema` 输出 CLI/API JSON Schema，以及 `ag-cli --skill` 内置操作手册。
+- **可观测性与协议**：`events` 实时事件流（管道输出为 NDJSON）、`models` 可用模型与实时配额列表、`projects` 已注册项目列表、`templates` 模板列表、`status` 运行环境体检、`update` 检查或升级 npm 新版（配合 `--version` 查看当前版本）、`schema` 输出 CLI/API JSON Schema，以及 `ag-cli --skill` 内置操作手册。
 - **自适应输出**：TTY 终端输出人类可读摘要；管道输出默认切换为 JSON（`run` 与 `read` 除外），显式传入 `--json` 时始终输出 JSON。
 - **确定性状态推导**：基于本地数据库与 transcript 观测事实推导五态，不对模型文本做正则猜测。
 
@@ -23,9 +23,11 @@
 ```sh
 npm install -g @nocoo/ag
 ag-cli --help
+ag-cli --version
 ag-cli status
 ag-cli models
 ag-cli projects
+ag-cli update --check
 ag-cli run --name demo "检查当前仓库状态"
 ag-cli run --bg --name worker --project <id|name> "运行测试并汇总结果"
 ag-cli wait worker
