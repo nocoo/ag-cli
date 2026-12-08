@@ -1,3 +1,4 @@
+<p align="center"><img src="../assets/brand/icon-rounded.png" alt="ag-cli" width="128" height="128" /></p>
 <h1 align="center">ag-cli</h1>
 <p align="center">Lightweight CLI wrapper around local Antigravity conversations to dispatch tasks, wait on events, and collect structured results.</p>
 <p align="center"><a href="../README.md">简体中文</a></p>

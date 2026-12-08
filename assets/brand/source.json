@@ -1,0 +1,22 @@
+{
+  "study": "https://github.com/nocoo/hexly.ai/tree/main/artwork/logo-family/ag-cli/2026-11-14-01",
+  "localStudy": "artwork/logo-family/ag-cli/2026-11-14-01",
+  "finishing": "01",
+  "model": "gpt-image-2.5-sunburst",
+  "nativeSize": 2048,
+  "rawSha256": "5ecd369ad5374f131f07348309a46a8c457cb201d462edfafbd55f31fce42cc8",
+  "masters": [
+    {
+      "path": "logo.png",
+      "sha256": "2888800f1341cdd9edcfa203f8ccf4187c3e8ea91dac9bb8f7715f2c0c07102a"
+    },
+    {
+      "path": "assets/brand/icon.png",
+      "sha256": "912c195b6a86dc1d7168a91fca314dde8bec31604fa69b92da8a8022aa1589a7"
+    },
+    {
+      "path": "assets/brand/icon-rounded.png",
+      "sha256": "d1cf9cd359119b814e4bb267965551022e58ae8669114fc8e935c05a5050c4bf"
+    }
+  ]
+}

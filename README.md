@@ -1,3 +1,4 @@
+<p align="center"><img src="assets/brand/icon-rounded.png" alt="ag-cli" width="128" height="128" /></p>
 <h1 align="center">ag-cli</h1>
 <p align="center">面向本机 Antigravity 运行环境的轻量级 CLI Wrapper，用于派发任务、监听事件并回收结构化结果。</p>
 <p align="center"><a href="docs/README.en.md">English</a></p>
