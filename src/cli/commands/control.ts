@@ -31,6 +31,7 @@ export async function runControlCommand(
   try {
     const resolved = resolveTarget(target, buildTargetRegistry(paths, reader, store), {
       callerId: currentCallerId(context.env),
+      includeTerminated: verb === "rm",
     });
     const conversationId = resolved.conversationId;
 

@@ -1,3 +1,4 @@
+import { latestUnrecoveredError } from "../../domain/state-machine";
 import { resolveTarget } from "../../domain/target-resolver";
 import { resolvePaths } from "../../infra/paths";
 import { StateStore } from "../../infra/state-store";
@@ -26,7 +27,8 @@ export async function runGetCommand(
     const labels = Object.fromEntries(
       (store?.listLabels(target.conversationId) ?? []).map((label) => [label.key, label.value]),
     );
-    const latestError = [...observation.steps].reverse().find((step) => step.status === "ERROR");
+    const latestError = latestUnrecoveredError(observation.steps);
+    const latestErrorText = latestError?.error ?? latestError?.content ?? "";
 
     const payload = {
       conversationId: observation.conversationId,
@@ -47,7 +49,7 @@ export async function runGetCommand(
       labels,
       telemetry: observation.telemetry,
       artifacts: observation.artifacts,
-      ...(latestError === undefined ? {} : { latestError: latestError.content ?? "" }),
+      ...(latestError === undefined ? {} : { latestError: latestErrorText }),
     };
 
     const mode = resolveMode({

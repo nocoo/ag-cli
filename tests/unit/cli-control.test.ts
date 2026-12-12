@@ -1377,4 +1377,17 @@ describe("control commands", () => {
     expect(code).toBe(1);
     expect(JSON.parse(stderrText(ctx))).toMatchObject({ error: { kind: "not_found" } });
   });
+
+  it("allows kill <name> followed by rm <name> using the terminated alias", async () => {
+    const { instance } = await prepared();
+    const runCtx = context(false, instance.env);
+    await runCli(["run", "--bg", "--json", "--name", "ephemeral", "task"], runCtx);
+
+    const killCtx = context(false, instance.env);
+    expect(await runCli(["kill", "ephemeral"], killCtx)).toBe(0);
+
+    const rmCtx = context(false, instance.env);
+    expect(await runCli(["rm", "ephemeral"], rmCtx)).toBe(0);
+    expect(stdoutJson<{ removed: boolean }>(rmCtx).removed).toBe(true);
+  });
 });

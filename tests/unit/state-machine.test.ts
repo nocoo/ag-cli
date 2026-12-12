@@ -471,3 +471,130 @@ describe("blocked detection scans the whole current turn (review P2-14)", () => 
     ).toBe("blocked");
   });
 });
+
+describe("Antigravity 2.40.0 transcript protocol alignment", () => {
+  it("recovers from mid-turn tool ERROR once a later stable PLANNER_RESPONSE finishes", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT", content: "fix bug" }),
+      step({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "edit_file", args: { Path: "/tmp/a.ts" } }],
+      }),
+      step({ step_index: 2, type: "GENERIC", status: "ERROR", content: "target not found" }),
+      step({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "edit_file", args: { Path: "/tmp/a.ts" } }],
+      }),
+      step({ step_index: 4, type: "GENERIC", status: "DONE", content: "applied" }),
+      step({ step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "fixed" }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "done",
+    );
+  });
+
+  it("recovers from transient ERROR_MESSAGE once a later stable PLANNER_RESPONSE finishes", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({ step_index: 1, type: "ERROR_MESSAGE", status: "DONE", error: "HTTP 503" }),
+      step({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "ok after retry" }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "done",
+    );
+  });
+
+  it("derives error when ERROR_MESSAGE is not followed by recovery", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({ step_index: 1, type: "ERROR_MESSAGE", status: "DONE", error: "fatal quota" }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "error",
+    );
+  });
+
+  it("handles statusless ask_question calls (real 2.40.0 format) as blocked until answered", () => {
+    const pending = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Please choose",
+        tool_calls: [{ name: "ask_question", args: { questions: [] } }],
+      }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: RUNNING, steps: pending }))).toBe("blocked");
+
+    const answered = [
+      ...pending,
+      step({ step_index: 2, type: "GENERIC", status: "DONE", content: "A1: option 1" }),
+      step({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "proceeding" }),
+    ];
+    expect(
+      deriveConversationStatus(facts({ summary: IDLE, steps: answered, watermarkStep: 0 })),
+    ).toBe("done");
+
+    const canceled = [
+      ...pending,
+      step({ step_index: 2, type: "GENERIC", status: "CANCELED", content: "Step was canceled" }),
+      step({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "ok" }),
+    ];
+    expect(
+      deriveConversationStatus(facts({ summary: IDLE, steps: canceled, watermarkStep: 0 })),
+    ).toBe("done");
+  });
+
+  it("does not treat a PLANNER_RESPONSE with statusless tool_calls as a final stable reply", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "echo hi" } }],
+      }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "working",
+    );
+  });
+
+  it("derives done for subagent turns ending with a closed finish tool call", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({ step_index: 1, type: "GENERIC", status: "ERROR", content: "transient error" }),
+      step({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "update_steps", args: {} },
+          { name: "finish", args: { result: "ok" } },
+        ],
+      }),
+      step({ step_index: 3, type: "GENERIC", status: "DONE", content: "OK" }),
+      step({ step_index: 4, type: "GENERIC", status: "DONE", content: "Task is complete." }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "done",
+    );
+  });
+
+  it("handles CHECKPOINT and INVALID tool steps without false error or stall", () => {
+    const steps = [
+      step({ step_index: 0, type: "USER_INPUT" }),
+      step({ step_index: 1, type: "CHECKPOINT", status: "DONE", content: "# Resuming" }),
+      step({ step_index: 2, type: "GENERIC", status: "INVALID", error: "unknown tool" }),
+      step({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "all set" }),
+    ];
+    expect(deriveConversationStatus(facts({ summary: IDLE, steps, watermarkStep: 0 }))).toBe(
+      "done",
+    );
+  });
+});

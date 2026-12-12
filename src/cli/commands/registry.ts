@@ -82,6 +82,7 @@ export function buildTargetRegistry(
           shortId: row.shortId,
           conversationId: row.conversationId,
           name: row.name,
+          lastName: row.lastName,
           terminated: row.terminated,
         }));
   return {
@@ -89,6 +90,34 @@ export function buildTargetRegistry(
     summaryIds: reader === null ? [] : reader.listConversations().map((row) => row.conversation_id),
     brainIds: collectBrainIds(paths.brainDir),
   };
+}
+
+function requestsArtifactFeedback(toolCall: {
+  status?: string;
+  args?: unknown;
+  arguments?: unknown;
+}): boolean {
+  if (toolCall.status === "DONE" || toolCall.status === "Completed") {
+    return false;
+  }
+  const legacyArgs = toolCall.arguments as { RequestFeedback?: unknown } | null | undefined;
+  if (legacyArgs?.RequestFeedback === true) {
+    return true;
+  }
+  const args = toolCall.args as { ArtifactMetadata?: unknown } | null | undefined;
+  const meta = args?.ArtifactMetadata;
+  if (typeof meta === "object" && meta !== null) {
+    return (meta as { RequestFeedback?: unknown }).RequestFeedback === true;
+  }
+  if (typeof meta === "string" && meta.includes("RequestFeedback")) {
+    try {
+      const parsed = JSON.parse(meta) as { RequestFeedback?: unknown };
+      return parsed.RequestFeedback === true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function currentTurnAwaitingArtifactFeedback(steps: TranscriptStep[]): boolean {
@@ -102,12 +131,11 @@ export function currentTurnAwaitingArtifactFeedback(steps: TranscriptStep[]): bo
   if (latestInbound === -1) {
     return false;
   }
-  return steps.slice(latestInbound + 1).some((step) =>
-    (step?.tool_calls ?? []).some((toolCall) => {
-      const args = toolCall.arguments as { RequestFeedback?: unknown } | null | undefined;
-      return args?.RequestFeedback === true && toolCall.status !== "DONE";
-    }),
-  );
+  return steps
+    .slice(latestInbound + 1)
+    .some((step) =>
+      (step?.tool_calls ?? []).some((toolCall) => requestsArtifactFeedback(toolCall)),
+    );
 }
 
 export function countCompletedTurns(turns: TranscriptTurn[]): number {

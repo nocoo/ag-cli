@@ -1,5 +1,10 @@
 import type { ConversationStatus } from "../types/protocol";
-import { hasPendingToolCalls, type ToolCall, type TranscriptStep } from "./transcript-parser";
+import {
+  hasPendingToolCalls,
+  isStablePlannerReplyAt,
+  type ToolCall,
+  type TranscriptStep,
+} from "./transcript-parser";
 
 export interface StateFacts {
   summary?: {
@@ -14,27 +19,43 @@ export interface StateFacts {
 }
 
 const INBOUND_TYPES = new Set(["USER_INPUT", "SYSTEM_MESSAGE"]);
+const TERMINAL_STEP_STATUSES = new Set(["DONE", "ERROR", "CANCELED", "INVALID"]);
+
+function isErrorStep(step: TranscriptStep): boolean {
+  return step.status === "ERROR" || step.type === "ERROR_MESSAGE";
+}
+
+export function latestUnrecoveredError(steps: TranscriptStep[]): TranscriptStep | undefined {
+  let lastErrorPos = -1;
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (step !== undefined && isErrorStep(step)) {
+      lastErrorPos = i;
+    }
+  }
+  if (lastErrorPos === -1) {
+    return undefined;
+  }
+  const errorStep = steps[lastErrorPos] as TranscriptStep;
+  const after = steps.slice(lastErrorPos + 1);
+  if (after.some((step) => INBOUND_TYPES.has(step.type ?? ""))) {
+    return undefined;
+  }
+  let recoveredReply: TranscriptStep | undefined;
+  for (let i = 0; i < after.length; i += 1) {
+    const step = after[i];
+    if (step !== undefined && isStablePlannerReplyAt(after, i)) {
+      recoveredReply = step;
+    }
+  }
+  if (recoveredReply !== undefined && !unfinishedWorkAfter(after, recoveredReply)) {
+    return undefined;
+  }
+  return errorStep;
+}
 
 function latestErrorWithoutRecovery(steps: TranscriptStep[]): boolean {
-  let lastErrorIndex = -1;
-  for (const step of steps) {
-    if (step.status === "ERROR") {
-      lastErrorIndex = step.step_index;
-    }
-  }
-  if (lastErrorIndex === -1) {
-    return false;
-  }
-  for (let index = steps.length - 1; index >= 0; index -= 1) {
-    const step = steps[index];
-    if (step === undefined || step.step_index <= lastErrorIndex) {
-      break;
-    }
-    if (INBOUND_TYPES.has(step.type ?? "")) {
-      return false;
-    }
-  }
-  return true;
+  return latestUnrecoveredError(steps) !== undefined;
 }
 
 function latestInboundIndex(steps: TranscriptStep[]): number {
@@ -54,11 +75,11 @@ function currentTurnSteps(steps: TranscriptStep[]): TranscriptStep[] {
 }
 
 const QUESTION_TOOL = "ask_question";
-const RESOLVED_TOOL_STATUSES = new Set(["DONE", "Completed", "ERROR"]);
+const RESOLVED_TOOL_STATUSES = new Set(["DONE", "Completed", "ERROR", "CANCELED", "INVALID"]);
 
 function toolCallKey(toolCall: ToolCall): string {
-  const args = toolCall.arguments as { id?: unknown } | null | undefined;
-  const id = args?.id;
+  const rawArgs = (toolCall.arguments ?? toolCall.args) as { id?: unknown } | null | undefined;
+  const id = rawArgs?.id;
   return typeof id === "string" && id.length > 0 ? `id:${id}` : `name:${toolCall.name ?? ""}`;
 }
 
@@ -66,9 +87,26 @@ function isResolvedToolCall(toolCall: ToolCall): boolean {
   return typeof toolCall.status === "string" && RESOLVED_TOOL_STATUSES.has(toolCall.status);
 }
 
+function hasSubsequentAnswer(turn: TranscriptStep[], afterIndex: number): boolean {
+  return turn.slice(afterIndex + 1).some((later) => {
+    if (later.type === "PLANNER_RESPONSE") {
+      return true;
+    }
+    return (
+      later.type === "GENERIC" &&
+      typeof later.status === "string" &&
+      TERMINAL_STEP_STATUSES.has(later.status)
+    );
+  });
+}
+
 function hasPendingAskQuestion(turn: TranscriptStep[]): boolean {
   const pending = new Set<string>();
-  for (const step of turn) {
+  for (let index = 0; index < turn.length; index += 1) {
+    const step = turn[index];
+    if (step === undefined) {
+      continue;
+    }
     for (const toolCall of step.tool_calls ?? []) {
       const key = toolCallKey(toolCall);
       if (isResolvedToolCall(toolCall)) {
@@ -76,6 +114,9 @@ function hasPendingAskQuestion(turn: TranscriptStep[]): boolean {
         continue;
       }
       if (toolCall.name === QUESTION_TOOL) {
+        if (toolCall.status === undefined && hasSubsequentAnswer(turn, index)) {
+          continue;
+        }
         pending.add(key);
       }
     }
@@ -125,11 +166,12 @@ function stableReplyAfter(
   inbound: TranscriptStep,
 ): TranscriptStep | undefined {
   let reply: TranscriptStep | undefined;
-  for (const step of steps) {
-    if (step.step_index <= inbound.step_index) {
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (step === undefined || step.step_index <= inbound.step_index) {
       continue;
     }
-    if (step.type === "PLANNER_RESPONSE" && step.status === "DONE" && !hasPendingToolCalls(step)) {
+    if (isStablePlannerReplyAt(steps, i)) {
       reply = step;
     }
   }

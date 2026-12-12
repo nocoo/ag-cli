@@ -123,6 +123,7 @@ describe("listBrainArtifacts", () => {
     writeFileSync(join(brain, "zz-report.md"), "zz");
     writeFileSync(join(brain, "aa-report.md"), "aa");
     writeFileSync(join(brain, "mm-report.md"), "mm");
+    writeFileSync(join(brain, "aa-report.md.metadata.json"), '{"userFacing":true}');
 
     expect(listBrainArtifacts(instance.brainDir, UUID_A).map((artifact) => artifact.name)).toEqual([
       "aa-report.md",

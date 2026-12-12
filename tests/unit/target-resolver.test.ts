@@ -268,4 +268,17 @@ describe("resolveTarget caller default (docs/02 §2)", () => {
       expect((error as AgCliError).kind).toBe("invalid_usage");
     }
   });
+
+  it("resolves a terminated alias when includeTerminated is enabled", () => {
+    const state = registry({
+      managed: [managed({ shortId: 9, conversationId: UUID_A, name: "old-job", terminated: 1 })],
+    });
+    expect(() => resolveTarget("old-job", state)).toThrow(/no active conversation named/);
+    expect(resolveTarget("old-job", state, { includeTerminated: true })).toEqual({
+      conversationId: UUID_A,
+      via: "name",
+      shortId: 9,
+      name: "old-job",
+    });
+  });
 });

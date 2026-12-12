@@ -8,6 +8,7 @@ export interface ManagedRow {
   shortId: number;
   conversationId: string;
   name: string | null;
+  lastName: string | null;
   parentId: string | null;
   cwd: string | null;
   projectId: string | null;
@@ -39,6 +40,7 @@ const SCHEMA = `
     short_id        INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id TEXT NOT NULL UNIQUE,
     name            TEXT UNIQUE,
+    last_name       TEXT,
     parent_id       TEXT,
     cwd             TEXT,
     project_id      TEXT,
@@ -79,10 +81,14 @@ const SCHEMA = `
 
 type RawRow = Record<string, unknown>;
 
-function migrateDeliverySeq(db: DatabaseSync): void {
+function migrateSchema(db: DatabaseSync): void {
   const columns = db.prepare("PRAGMA table_info(conversations)").all() as unknown as RawRow[];
-  if (!columns.some((column) => String(column.name) === "delivery_seq")) {
+  const names = new Set(columns.map((column) => String(column.name)));
+  if (!names.has("delivery_seq")) {
     db.exec("ALTER TABLE conversations ADD COLUMN delivery_seq INTEGER NOT NULL DEFAULT 0;");
+  }
+  if (!names.has("last_name")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN last_name TEXT;");
   }
 }
 
@@ -92,6 +98,7 @@ function toRow(raw: RawRow): ManagedRow {
     shortId: Number(raw.short_id),
     conversationId: String(raw.conversation_id),
     name: text(raw.name),
+    lastName: text(raw.last_name),
     parentId: text(raw.parent_id),
     cwd: text(raw.cwd),
     projectId: text(raw.project_id),
@@ -122,7 +129,7 @@ export class StateStore {
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec("PRAGMA busy_timeout = 3000;");
     db.exec(SCHEMA);
-    migrateDeliverySeq(db);
+    migrateSchema(db);
     return new StateStore(db);
   }
 
@@ -439,7 +446,7 @@ export class StateStore {
   markTerminated(conversationId: string): void {
     this.db
       .prepare(
-        "UPDATE conversations SET terminated = 1, name = NULL, updated_at = ? WHERE conversation_id = ?",
+        "UPDATE conversations SET terminated = 1, last_name = COALESCE(name, last_name), name = NULL, updated_at = ? WHERE conversation_id = ?",
       )
       .run(this.now(), conversationId);
   }

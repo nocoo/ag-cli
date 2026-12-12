@@ -4,6 +4,7 @@ export interface ManagedConversation {
   shortId: number;
   conversationId: string;
   name: string | null;
+  lastName?: string | null;
   terminated: number;
 }
 
@@ -24,6 +25,7 @@ export interface ResolvedTarget {
 
 export interface ResolveOptions {
   callerId?: string;
+  includeTerminated?: boolean;
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -63,6 +65,28 @@ export function resolveTarget(
       shortId: byName.shortId,
       name: byName.name ?? undefined,
     };
+  }
+
+  if (options.includeTerminated === true) {
+    const terminatedByName = registry.managed.filter(
+      (entry) => entry.terminated === 1 && (entry.name === trimmed || entry.lastName === trimmed),
+    );
+    if (terminatedByName.length === 1) {
+      const [match] = terminatedByName as [ManagedConversation];
+      return {
+        conversationId: match.conversationId,
+        via: "name",
+        shortId: match.shortId,
+        name: match.name ?? match.lastName ?? undefined,
+      };
+    }
+    if (terminatedByName.length > 1) {
+      fail(
+        "ambiguous_target",
+        `multiple terminated conversations are named ${trimmed}: ${terminatedByName.map((entry) => entry.conversationId).join(", ")}`,
+        "Use the short id or full UUID instead.",
+      );
+    }
   }
 
   if (SHORT_ID_RE.test(trimmed)) {

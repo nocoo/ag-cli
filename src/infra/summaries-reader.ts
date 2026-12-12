@@ -98,7 +98,7 @@ export function listBrainArtifacts(brainDir: string, conversationId: string): Br
     return [];
   }
   return readdirSync(conversationDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
+    .filter((entry) => entry.isFile() && !entry.name.endsWith(".metadata.json"))
     .map((entry) => {
       const path = join(conversationDir, entry.name);
       const stats = statSync(path);
