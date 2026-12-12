@@ -259,8 +259,37 @@ const $DEFS = {
       terminated: { type: "boolean" },
       removed: { type: "boolean" },
       purgedBrain: { type: "boolean" },
+      deleted: { type: "boolean" },
     },
     ["conversationId"],
+  ),
+  archiveResult: objectSchema(
+    {
+      conversationId: { type: "string" },
+      shortId: nullableString,
+      name: nullableString,
+      archived: { type: "boolean" },
+    },
+    ["conversationId", "shortId", "name", "archived"],
+  ),
+  searchOutput: {
+    type: "array",
+    items: { $ref: "#/$defs/searchHit" },
+  },
+  searchHit: objectSchema(
+    {
+      conversationId: { type: "string" },
+      shortId: nullableString,
+      name: nullableString,
+      title: { type: "string" },
+      project: { type: "string" },
+      archived: { type: "boolean" },
+      stepCount: { type: "integer" },
+      updated: { type: "string" },
+      score: { type: "number" },
+      snippet: { type: "string" },
+    },
+    ["conversationId", "title", "archived", "stepCount", "updated", "score", "snippet"],
   ),
   statusReport: objectSchema(
     {
@@ -446,6 +475,8 @@ export const CLI_SCHEMA = {
           [
             { name: "--all", kind: "boolean" },
             { name: "--managed", kind: "boolean" },
+            { name: "--include-archived", kind: "boolean" },
+            { name: "--source", kind: "string", enum: ["app", "cli"] },
             { name: "--project", kind: "string" },
             { name: "--limit", kind: "integer" },
             { name: "--label", kind: "repeat" },
@@ -465,9 +496,28 @@ export const CLI_SCHEMA = {
           "<c>",
           [
             { name: "--purge-brain", kind: "boolean" },
+            { name: "--delete", kind: "boolean" },
             { name: "--json", kind: "boolean" },
           ],
           "controlResult",
+        ),
+        archive: commandSchema(
+          "<c>",
+          [
+            { name: "--unarchive", kind: "boolean" },
+            { name: "--json", kind: "boolean" },
+          ],
+          "archiveResult",
+        ),
+        search: commandSchema(
+          "<query...>",
+          [
+            { name: "--limit", kind: "integer", default: 20 },
+            { name: "--include-archived", kind: "boolean" },
+            { name: "--raw", kind: "boolean" },
+            { name: "--json", kind: "boolean" },
+          ],
+          "searchOutput",
         ),
         interrupt: commandSchema("<c>", [{ name: "--json", kind: "boolean" }], "controlResult"),
         projects: commandSchema("", [{ name: "--json", kind: "boolean" }], "projectsOutput"),

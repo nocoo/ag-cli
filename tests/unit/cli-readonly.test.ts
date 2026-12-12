@@ -1544,4 +1544,94 @@ describe("ls filtering and model observation", () => {
       status: "done",
     });
   });
+
+  it("renders CHECKPOINT, ERROR_MESSAGE, tool errors, and media attachments in read --steps", async () => {
+    const instance = sandbox();
+    const id = "44444444-4444-4444-8444-444444444444";
+    const db = initSummariesDb(instance);
+    db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, status) VALUES (?, 'steps', 5, '2026-12-12T05:00:00Z', '[]', 'CASCADE_RUN_STATUS_IDLE')",
+    ).run(id);
+    db.close();
+    const logs = join(instance.brainDir, id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(
+      join(logs, "transcript.jsonl"),
+      `${[
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "go" }),
+        JSON.stringify({
+          step_index: 1,
+          type: "CHECKPOINT",
+          status: "DONE",
+          content: "# Resuming from compaction\nmore",
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "ERROR_MESSAGE",
+          status: "DONE",
+          error: "HTTP 503",
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: "GENERIC",
+          status: "INVALID",
+          error: "unknown tool",
+          media: [{ mime_type: "image/jpeg", uri: "file:///tmp/shot.jpg" }],
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "done",
+        }),
+      ].join("\n")}\n`,
+    );
+
+    const ctx = context(true, instance.env);
+    expect(await runCli(["read", id, "--steps"], ctx)).toBe(0);
+    const out = stdoutText(ctx);
+    expect(out).toContain("[checkpoint] # Resuming from compaction");
+    expect(out).toContain("[error] HTTP 503");
+    expect(out).toContain("[error] unknown tool");
+    expect(out).toContain("[media] image/jpeg file:///tmp/shot.jpg");
+    expect(out).toContain("[reply] done");
+  });
+
+  it("searches conversations via ag-cli search in json and tty modes", async () => {
+    const instance = sandbox();
+    const id = "55555555-5555-4555-8555-555555555555";
+    const db = initSummariesDb(instance);
+    db.exec(`
+      CREATE VIRTUAL TABLE conversations_fts USING fts5(
+        conversation_id UNINDEXED, chunk_index UNINDEXED, chunk_first_step UNINDEXED,
+        chunk_last_step UNINDEXED, last_modified_time UNINDEXED, step_count UNINDEXED,
+        last_step_created_at UNINDEXED, archived UNINDEXED, user_step_byte_offsets UNINDEXED,
+        agent_step_byte_offsets UNINDEXED, title, workspace, project, user_body, agent_body
+      );
+    `);
+    db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, status) VALUES (?, 'Search Target', 4, '2026-12-12T05:00:00Z', '[]', 'CASCADE_RUN_STATUS_IDLE')",
+    ).run(id);
+    db.prepare(
+      "INSERT INTO conversations_fts VALUES (?, 0, 0, 3, '2026-12-12T05:00:00Z', 4, '2026-12-12T05:00:00Z', 0, '', '', 'Search Target', '', '', 'find ag-cli fts', 'found it')",
+    ).run(id);
+    db.close();
+
+    const store = StateStore.open(join(instance.agCliHome, "state.db"), { create: true });
+    store.registerConversation(id, { name: "fts-hit" });
+    store.close();
+
+    const jsonCtx = context(false, instance.env);
+    expect(await runCli(["search", "ag-cli", "fts", "--limit", "5"], jsonCtx)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string; shortId: string; name: string }>>(jsonCtx),
+    ).toMatchObject([{ conversationId: id, shortId: "c1", name: "fts-hit" }]);
+
+    const ttyCtx = context(true, instance.env);
+    expect(await runCli(["search", "ag-cli"], ttyCtx)).toBe(0);
+    expect(stdoutText(ttyCtx)).toContain("Search Target");
+
+    expect(await runCli(["search"], context(false, instance.env))).toBe(2);
+    expect(await runCli(["search", "x", "--limit", "0"], context(false, instance.env))).toBe(2);
+  });
 });

@@ -665,5 +665,17 @@ describe("--version and update command", () => {
     const rmHelp = context(true, {});
     expect(await runCli(["rm", "--help"], rmHelp)).toBe(0);
     expect(stdoutText(rmHelp)).toContain("--delete");
+
+    const searchHelp = context(true, {});
+    expect(await runCli(["search", "--help"], searchHelp)).toBe(0);
+    expect(stdoutText(searchHelp)).toContain("--raw");
+
+    const schemaCtx = context(false, {});
+    expect(await runCli(["schema"], schemaCtx)).toBe(0);
+    const schema = stdoutJson<{
+      properties: { commands: { properties: Record<string, unknown> } };
+    }>(schemaCtx);
+    expect(schema.properties.commands.properties).toHaveProperty("archive");
+    expect(schema.properties.commands.properties).toHaveProperty("search");
   });
 });

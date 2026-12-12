@@ -9,6 +9,7 @@ import { runModelsCommand } from "./commands/models";
 import { runProjectsCommand } from "./commands/projects";
 import { runReadCommand } from "./commands/read";
 import { runRunCommand } from "./commands/run";
+import { runSearchCommand } from "./commands/search";
 import { runSendCommand } from "./commands/send";
 import { runStatusCommand } from "./commands/status";
 import { runTemplatesCommand } from "./commands/templates";
@@ -45,6 +46,7 @@ Conversations
   kill <c>                    Cancel a running turn or mark conversation terminated
   rm <c>                      Remove a conversation from registry (--purge-brain / --delete)
   archive <c>                 Archive or --unarchive a conversation via ConversationService
+  search <query>              Full-text search conversations via native FTS5 index
 
 Talk & Wait
   send <c> <text>             Send a message to a conversation (--wait: wait for turn)
@@ -145,6 +147,15 @@ Archive or unarchive a conversation via product.v1.ConversationService.
 
 Options:
   --unarchive           Clear archived flag instead of archiving
+  --json                Force JSON output`,
+  search: `Usage: ag-cli search [options] <query...>
+
+Full-text search conversations via Antigravity's native FTS5 index.
+
+Options:
+  --limit <n>           Maximum matching conversations to return (default 20)
+  --include-archived    Include archived conversations in search results
+  --raw                 Pass raw FTS5 MATCH expression without auto-escaping
   --json                Force JSON output`,
   send: `Usage: ag-cli send [options] <c> <text>
 
@@ -373,6 +384,9 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
     }
     if (command === "archive") {
       return await runArchiveCommand(args, context);
+    }
+    if (command === "search") {
+      return await runSearchCommand(args, context);
     }
     throw new AgCliError("invalid_usage", `unknown command ${command}`, {
       hint: "Run ag-cli --help.",

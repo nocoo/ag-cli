@@ -27,10 +27,21 @@ export function renderStepLines(steps: TranscriptStep[]): string[] {
     const type = step.type ?? "GENERIC";
     if (type === "USER_INPUT" || type === "SYSTEM_MESSAGE") {
       lines.push(`[system] ${type} ${step.content ?? ""}`.trimEnd());
+      appendMediaLines(lines, step);
+      continue;
+    }
+    if (type === "CHECKPOINT") {
+      const firstLine = (step.content ?? "").split("\n")[0] ?? "";
+      lines.push(`[checkpoint] ${firstLine}`.trimEnd());
+      continue;
+    }
+    if (type === "ERROR_MESSAGE") {
+      lines.push(`[error] ${step.error ?? step.content ?? ""}`.trimEnd());
       continue;
     }
     if (type === "PLANNER_RESPONSE") {
       lines.push(`[reply] ${step.content ?? ""}`.trimEnd());
+      appendMediaLines(lines, step);
       continue;
     }
     const hasThinking = typeof step.thinking === "string" && step.thinking.length > 0;
@@ -43,11 +54,22 @@ export function renderStepLines(steps: TranscriptStep[]): string[] {
       const status = toolCall.status ?? "";
       lines.push(status === "" ? `[tool] ${name}` : `[tool] ${name} (${status})`);
     }
-    if (!hasThinking && toolCalls.length === 0) {
+    if (typeof step.error === "string" && step.error.length > 0) {
+      lines.push(`[error] ${step.error}`);
+    } else if (!hasThinking && toolCalls.length === 0) {
       lines.push(`[think] ${step.content ?? ""}`.trimEnd());
     }
+    appendMediaLines(lines, step);
   }
   return lines;
+}
+
+function appendMediaLines(lines: string[], step: TranscriptStep): void {
+  for (const item of step.media ?? []) {
+    const mime = item.mime_type ?? "media";
+    const uri = item.uri ?? "";
+    lines.push(`[media] ${mime} ${uri}`.trimEnd());
+  }
 }
 
 export async function runReadCommand(

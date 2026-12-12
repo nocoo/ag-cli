@@ -28,13 +28,14 @@ ag-cli run --bg --name ui-check --cwd /path/to/repo browser-verifier "Verify log
 ## Talk, wait, and collect results
 
 ```sh
-ag-cli ls --managed --limit 20         # active ag-cli-managed conversations (--all: everything; --project: filter)
+ag-cli ls --managed --limit 20         # active conversations (--all, --include-archived, --source app|cli, --project)
+ag-cli search "auth token" --limit 10  # full-text search across conversation history (FTS5)
 ag-cli get ui-check                    # observed state, model, status, turn, tokens, artifacts
 ag-cli wait ui-check --timeout 300     # event-driven wait (never sleep or poll)
 ag-cli read ui-check                   # latest reply and artifact paths
-ag-cli read ui-check --steps --lines 30 # inspect thinking/tool trace
+ag-cli read ui-check --steps --lines 30 # inspect thinking/tool/media/checkpoint trace
 ag-cli send --wait ui-check "Now check dark mode too"
-ag-cli send --as-user --model pro ui-check "Switch model for this follow-up"
+ag-cli send --as-user --model pro ui-check "Switch model (sidecars/automations only)"
 ag-cli interrupt ui-check              # cancel current turn, keep context
 ```
 
@@ -74,7 +75,9 @@ when you finish or get blocked.
 
 ```sh
 ag-cli kill <c> && ag-cli rm <c>       # mark terminated and unregister alias
+ag-cli archive <c>                     # hide in Antigravity sidebar (--unarchive to restore)
+ag-cli rm --delete <c>                 # permanently delete upstream via ConversationService
 ```
 
-`ag-cli rm` never deletes Antigravity's underlying `/brain/` artifacts unless `--purge-brain` is passed.
+`ag-cli rm` never deletes Antigravity's underlying `/brain/` artifacts unless `--purge-brain` is passed (or `--delete` to delete upstream).
 Run `ag-cli update [--check] [--registry <url>]` to check or install `@nocoo/ag` updates from npm (`ag-cli --version` prints the current version).
