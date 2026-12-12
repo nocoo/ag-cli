@@ -2,6 +2,26 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.4.0] - 2026-12-12
+
+### Added
+- `ag-cli search <query...> [--limit <N>] [--include-archived] [--raw] [--json]` full-text search against Antigravity's native `conversations_fts` FTS5 index with safe punctuation escaping, `bm25` ranking, per-conversation deduplication, and 64-bit nanosecond timestamp safety.
+- `ag-cli archive <c> [--unarchive] [--json]` backed by `product.v1.ConversationService/UpdateConversation`.
+- `ag-cli rm --delete <c>` permanently deleting upstream conversations (managed or unmanaged) via `product.v1.ConversationService/DeleteConversation`.
+- `ag-cli ls --source <app|cli>` and `--include-archived` filters backed by sibling `app_data_dir` discovery (`antigravity-cli`) and read-only `annotations/<id>.pbtxt` parsing.
+- Detailed per-command `<command> --help` documentation covering all flags and options.
+- `ag-cli read --steps` rendering for `CHECKPOINT`, `ERROR_MESSAGE`, step `error`, and `media` attachment URIs.
+
+### Fixed
+- Aligned state machine with Antigravity `2.40.0` transcripts: mid-turn tool `ERROR` and transient `ERROR_MESSAGE` steps now recover to `done` once a later stable reply (including closed subagent `finish` tool calls) completes.
+- Fixed statusless `ask_question` tool calls (`{ name, args }` without `status`) permanently locking completed turns as `blocked`, and supported `args.ArtifactMetadata` JSON strings for `RequestFeedback: true` detection.
+- Fixed `ag-cli kill <name> && ag-cli rm <name>` by preserving `last_name` across `markTerminated` (with automatic schema migration) and allowing `rm` to resolve terminated aliases.
+- Excluded companion `*.metadata.json` files from `artifacts` listings and stopped surfacing recovered historical tool errors in `get.latestError`.
+- Added an actionable hint when `send --as-user` is rejected outside Antigravity sidecars.
+
+### Changed
+- Updated protocol docs (`docs/02`, `docs/03`), `ag-cli schema`, and `ag-cli --skill` for Antigravity `2.40.0`.
+
 ## [0.3.1] - 2026-12-05
 
 ### Added
