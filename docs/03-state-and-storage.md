@@ -24,10 +24,10 @@
 
 | 优先级 | 推导状态 | 可观测事实判定条件 | 语义说明 |
 | --- | --- | --- | --- |
-| **1** | `error` | `summaries.killed == 1` **OR** `state.terminated == 1` **OR** 最新一轮存在 `step.status == "ERROR"` 且其后无新 `USER_INPUT`/`SYSTEM_MESSAGE` 恢复 | 会话被终止或步进报错中断，需 `ag-cli read --steps` 排查 |
-| **2** | `blocked` | 尾部非 `GENERIC` 挂起或最新 step `status == "WAITING"` **OR** 尾部 `tool_calls` 中含 `ask_question` 且无后续回复 **OR** 存在 `RequestFeedback: true` 的待确认产物且模型停留在等待确认 | 等待人类或上游 Agent 审批/回答问题。`ag-cli send` 默认拒绝注入（需 `--force`） |
+| **1** | `error` | `summaries.killed == 1` **OR** `state.terminated == 1` **OR** 最新一轮存在 `step.status == "ERROR"`（或 `type == "ERROR_MESSAGE"`）且其后既无新 `USER_INPUT`/`SYSTEM_MESSAGE`，也无稳定完成态的 `PLANNER_RESPONSE`（无未决工具调用）自愈恢复 | 会话被终止或步进报错中断且未自愈，需 `ag-cli read --steps` 排查 |
+| **2** | `blocked` | 最新 step `status == "WAITING"`（且其后无 `DONE`） **OR** 当前轮存在 `ask_question` 工具调用且其后既无显式终态 `toolCall.status` 也无已落盘的 `GENERIC` 终态结果（`DONE`/`ERROR`/`CANCELED`/`INVALID`）或后续 `PLANNER_RESPONSE` **OR** 当前轮存在 `RequestFeedback: true` 的待确认产物（兼容 `args.ArtifactMetadata` JSON 与 `arguments.RequestFeedback`） | 等待人类或上游 Agent 审批/回答问题。`ag-cli send` 默认拒绝注入（需 `--force`） |
 | **3** | `working` | `summaries.status == "CASCADE_RUN_STATUS_RUNNING"` **OR** `summaries.not_fully_idle == 1`（且未满足 `blocked`） **OR** `transcript` 尾部 step `status == "RUNNING"` **OR** `maxStepIndex < state.watermarkStep`（新投递尚未落地或尚未完成） | Agent 正在推理、调用工具或处于后台等待恢复中 |
-| **4** | `done` | `summaries.status == "CASCADE_RUN_STATUS_IDLE"` **AND** `maxStepIndex >= state.watermarkStep` **AND** 最近一个用户/系统入站消息之后存在 `type == "PLANNER_RESPONSE"` 且 `status == "DONE"`（无未闭合 `tool_calls`） | 至少完成过一轮有效交互且当前稳定停靠在最终回复 |
+| **4** | `done` | `summaries.status == "CASCADE_RUN_STATUS_IDLE"` **AND** `maxStepIndex >= state.watermarkStep` **AND** 最近一个用户/系统入站消息之后存在 `type == "PLANNER_RESPONSE"` 且 `status == "DONE"`（无未闭合 `tool_calls`：即无非终态 `toolCall.status`，且若含 `tool_calls` 则其后已有终态 `GENERIC` 结果或更晚的无工具调用 `PLANNER_RESPONSE DONE`） | 至少完成过一轮有效交互且当前稳定停靠在最终回复 |
 | **5** | `idle` | 会话刚创建且尚未产生有效工具/回复轮次，或 `step_count == 0` 且无挂起水位线 | 空闲待命状态（Turn 0） |
 
 > **工程边界提示**：若 Antigravity 进程异常崩溃导致 `transcript.jsonl` 末尾停留在 `RUNNING` 而 `language_server` 已不存在，`ag-cli status` 会提示 `daemon_unavailable`，避免 `ag-cli wait` 将死进程误判为持续 `working`。
@@ -146,6 +146,10 @@ CREATE INDEX IF NOT EXISTS idx_labels_kv ON labels(key, value);
   - 实现说明：`readOnly: true` 文件级只读连接在 Bun 运行时对「无活跃写连接、因而缺少 `-shm` 文件」的 WAL 库会在查询阶段报 `unable to open database file`；`PRAGMA query_only = ON` 在 Node 与 Bun 下行为一致，且同样拒绝一切写入。
   - 该偏差只涉及连接打开方式，"绝不写入 Antigravity 原生库" 的约束由 `query_only` 在 SQLite 引擎层强制保证。
 - `ag-cli` **绝对禁止**向 `conversation_summaries.db` 或 `conversations/<id>.db` 执行任何 `INSERT`/`UPDATE`/`DELETE` 写入操作，以免破坏 Antigravity `language_server` 的内部事务锁或状态一致性。
+- **多 `app_data_dir` 与原生表支持（Antigravity 2.40.0）**：
+  - `conversation_summaries` 包含 `source`（如 `CORTEX_TRAJECTORY_SOURCE_CLI`）与 `app_data_dir`（如 `antigravity`、`antigravity-cli`）；当会话主目录下不存在 `brain/<id>` 且 `app_data_dir` 为安全的单段兄弟目录名（`^[a-zA-Z0-9._-]+$`）时，自动回退读取 `dirname(antigravityDir)/<app_data_dir>/brain/<id>`。
+  - `annotations/<id>.pbtxt` 以只读方式解析 `archived: true` 标记，供 `ls` 默认隐藏归档会话。
+  - `conversations_fts` 虚拟表由 `ag-cli search` 以只读 `PRAGMA query_only = ON` 查询（默认安全转义 FTS5 保留符号，支持 `bm25` 排序与 `snippet` 摘要）。
 
 ---
 

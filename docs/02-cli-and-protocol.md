@@ -22,8 +22,10 @@ Conversations
   get [c]                     Show observed state, status, tokens, and artifacts
   read [c]                    Print the latest reply and artifacts (--steps: show trace)
   kill <c>                    Cancel a running turn or mark conversation terminated
-  rm <c>                      Remove a conversation from ag-cli registry (--purge-brain: delete files)
+  rm <c>                      Remove a conversation from ag-cli registry (--purge-brain / --delete)
+  archive <c>                 Archive or --unarchive a conversation via ConversationService
   label <c> <k=v...>          Set or clear labels (key= removes)
+  search <query>              Full-text search conversations via native FTS5 index
 
 Talk & Wait
   send <c> <text>             Send a message to a conversation (--wait: wait for turn completion)
@@ -53,7 +55,7 @@ Agent? Run: ag-cli --skill
 | --- | --- | --- | --- |
 | `ag-cli run` | 等待时实时进度；结束输出摘要文本 | 同步时输出最终结果文本；`--bg` 时输出单行摘要 | 始终输出完整 JSON 对象 |
 | `ag-cli read` | 格式化输出 Markdown 回复与 Artifacts 路径 | 仅输出纯净回复正文（方便重定向到文件或管道） | 输出包含 `reply`、`artifacts`、`steps`、`telemetry` 的完整 JSON |
-| `ag-cli ls` / `ag-cli get` / `ag-cli status` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` / `ag-cli update` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
+| `ag-cli ls` / `ag-cli get` / `ag-cli search` / `ag-cli archive` / `ag-cli status` / `ag-cli models` / `ag-cli projects` / `ag-cli templates` / `ag-cli send` / `ag-cli wait` / `ag-cli update` | 人类可读的紧凑表格或键值摘要 | **自动切换为 JSON**（对齐 `hc` 设计） | 始终输出 JSON |
 | `ag-cli events` | 人类可读的事件时间线 | 逐行输出 JSON Lines（NDJSON） | 逐行输出 JSON Lines（NDJSON） |
 
 ### 1.2 NPM 包名与 CLI 命令名实测及决议（D2）
@@ -217,7 +219,7 @@ Usage: ag-cli read [OPTIONS] [C]
 | 选项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--turns <N>` | integer | `1` | 读取最近 `N` 轮对话的最终回复 |
-| `--steps` | boolean | `false` | 展开显示步骤流水（含 `[think]`、`[tool]`、`[system]`、`[reply]`） |
+| `--steps` | boolean | `false` | 展开显示步骤流水（含 `[think]`、`[tool]`、`[system]`、`[reply]`、`[error]`、`[checkpoint]`、`[media]`） |
 | `--lines <N>` | integer | `50` | 配合 `--steps` 使用，限制最近输出条数 |
 | `--full` | boolean | `false` | 自动关联读取 `transcript_full.jsonl`，恢复在 `transcript.jsonl` 中被 `truncated_fields` 截断的长文本 |
 | `--artifact <NAME>` | string | 无 | 直接读取 `~/.gemini/antigravity/brain/<conv_id>/<NAME>` 文件正文 |
@@ -268,19 +270,25 @@ Artifacts (1):
 ### 3.5 `ag-cli ls` / `ag-cli get` / `ag-cli label` / `ag-cli kill` / `ag-cli rm` / `ag-cli interrupt`
 
 - **`ag-cli ls [OPTIONS]`**：
-  - 默认展示所有由 `ag-cli` 管理或活跃中的会话（`--all` 展示 Antigravity 库中所有历史与非托管会话；`--managed` 仅看 `ag-cli` 托管会话）。
-  - 支持 `--label <K=V>`（可多次叠加 AND 过滤）、`--children`（仅看当前 caller 子会话）、`--status <idle|working|done|blocked|error>`、`--project <ID|NAME>`（按项目精确过滤）及 `--limit <N>`（限制最多返回条数）。
+  - 默认展示所有由 `ag-cli` 管理或活跃中的未归档会话（`--all` 展示 Antigravity 库中所有历史与非托管会话；`--managed` 仅看 `ag-cli` 托管会话；`--include-archived` 包含已归档会话）。
+  - 支持 `--label <K=V>`（可多次叠加 AND 过滤）、`--children`（仅看当前 caller 子会话）、`--status <idle|working|done|blocked|error>`、`--project <ID|NAME>`（按项目精确过滤）、`--source <app|cli>`（按来源过滤）及 `--limit <N>`（限制最多返回条数）。
+  - 支持跨 `app_data_dir` 观测（自动读取 `antigravity-cli` 来源的 `transcript.jsonl`），并从只读 `annotations/<id>.pbtxt` 识别 `archived` 状态。
   - TTY 表格列：`SHORT` | `NAME` | `STATUS` | `TURN` | `STEPS` | `TITLE` | `PROJECT/CWD` | `UPDATED`。
 - **`ag-cli get [C]`**：
-  - 展示单条会话完整观测快照（ID、别名、标题、实际模型 `model`（取自最新 `PLANNER_RESPONSE.model`，回退受管 `model`）、推导状态、父会话、Labels、Token 累加、Watermark、Artifact 列表、最新错误详情）。
+  - 展示单条会话完整观测快照（ID、别名、标题、实际模型 `model`（取自最新 `PLANNER_RESPONSE.model`，回退受管 `model`）、推导状态、父会话、Labels、Token 累加、Watermark、Artifact 列表（自动排除 `*.metadata.json` 伴生元数据）、未自愈的 `latestError`）。
+- **`ag-cli search <QUERY> [OPTIONS]`**：
+  - 只读查询 `conversation_summaries.db` 原生 `conversations_fts` FTS5 索引（默认安全转义连字符等特殊字符，`--raw` 透传原生 FTS5 表达式；支持 `--limit <N>`、`--include-archived`、`--json`），按 `bm25` 相关性排序并按会话去重返回摘要片段。
+- **`ag-cli archive <C> [--unarchive] [--json]`**：
+  - 通过本地 `product.v1.ConversationService/UpdateConversation` 将会话标记为归档或取消归档（使用 `x-antigravity-csrf-token`）。
 - **`ag-cli label <C> <K=V>...`**：
   - 写入或删除（`key=`）`state.db` 中的标签，支持同名覆盖。
 - **`ag-cli interrupt <C>`**：
   - 向本地 `language_server` 调用 `CancelCascadeInvocation` RPC（传 `{ cascadeId }`）中断当前正在进行的 turn（保留会话上下文，使状态退回可继续交互态）；若 RPC 不可用，返回明确错误提示，不假装成功。
 - **`ag-cli kill <C>`**：
   - 先尝试 `CancelCascadeInvocation` 停止运行中步骤，然后在 `state.db` 标记该会话 `terminated = 1`（使其脱离默认 `ag-cli ls` 与 `--reuse` 池）。
-- **`ag-cli rm <C> [--purge-brain]`**：
-  - 从 `ag-cli` 本地 `state.db` 移除记录并释放 `name` 别名；**默认绝对不删除** `~/.gemini/antigravity/brain/<conv_id>` 与 `.db` 原生数据，仅在显式传入 `--purge-brain` 时才清理对应的 Artifact 目录。
+- **`ag-cli rm <C> [--purge-brain] [--delete]`**：
+  - 允许解析已被 `ag-cli kill` 标记为 `terminated` 的别名，保证 `ag-cli kill <name> && ag-cli rm <name>` 闭环可用。
+  - 从 `ag-cli` 本地 `state.db` 移除记录并释放 `name` 别名；**默认绝对不删除** `~/.gemini/antigravity/brain/<conv_id>` 与原生数据。传入 `--purge-brain` 时清理对应的 Artifact 目录；传入 `--delete` 时调用 `product.v1.ConversationService/DeleteConversation` 永久删除 Antigravity 原生会话（并同步清理本地注册记录，非托管会话也可通过 `--delete` 删除）。
 
 ---
 
