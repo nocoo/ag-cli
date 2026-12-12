@@ -1456,4 +1456,92 @@ describe("ls filtering and model observation", () => {
     expect(await runCli(["read", conversationId, "--json"], readCtx)).toBe(0);
     expect(stdoutJson<{ model: string | null }>(readCtx).model).toBe("gemini-4-neon-high");
   });
+
+  it("observes antigravity-cli transcripts and filters ls by --source and --include-archived", async () => {
+    const instance = sandbox();
+    const db = initSummariesDb(instance);
+    const appId = "11111111-1111-4111-8111-111111111111";
+    const cliId = "22222222-2222-4222-8222-222222222222";
+    const archivedId = "33333333-3333-4333-8333-333333333333";
+    const insert = db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, status, source, app_data_dir, killed) VALUES (?, ?, 2, ?, '[]', 'CASCADE_RUN_STATUS_IDLE', ?, ?, 0)",
+    );
+    insert.run(appId, "app conv", "2026-12-12T03:00:00Z", "", "antigravity");
+    insert.run(
+      cliId,
+      "cli conv",
+      "2026-12-12T02:00:00Z",
+      "CORTEX_TRAJECTORY_SOURCE_CLI",
+      "antigravity-cli",
+    );
+    insert.run(archivedId, "old archived", "2026-12-12T01:00:00Z", "", "antigravity");
+    db.close();
+
+    const cliLogs = join(
+      instance.root,
+      "antigravity-cli",
+      "brain",
+      cliId,
+      ".system_generated",
+      "logs",
+    );
+    mkdirSync(cliLogs, { recursive: true });
+    writeFileSync(
+      join(cliLogs, "transcript.jsonl"),
+      `${[
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "hello from cli",
+        }),
+      ].join("\n")}\n`,
+    );
+    mkdirSync(join(instance.antigravityDir, "annotations"), { recursive: true });
+    writeFileSync(
+      join(instance.antigravityDir, "annotations", `${archivedId}.pbtxt`),
+      'title:"old archived"\narchived:true\n',
+    );
+
+    const defaultLs = context(false, instance.env);
+    expect(await runCli(["ls", "--all", "--json"], defaultLs)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string; status: string }>>(defaultLs).map((r) => [
+        r.conversationId,
+        r.status,
+      ]),
+    ).toEqual([
+      [appId, "idle"],
+      [cliId, "done"],
+    ]);
+
+    const withArchived = context(false, instance.env);
+    expect(await runCli(["ls", "--all", "--include-archived", "--json"], withArchived)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(withArchived).map((r) => r.conversationId),
+    ).toEqual([appId, cliId, archivedId]);
+
+    const cliOnly = context(false, instance.env);
+    expect(await runCli(["ls", "--all", "--source", "cli", "--json"], cliOnly)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(cliOnly).map((r) => r.conversationId),
+    ).toEqual([cliId]);
+
+    const appOnly = context(false, instance.env);
+    expect(await runCli(["ls", "--all", "--source", "app", "--json"], appOnly)).toBe(0);
+    expect(
+      stdoutJson<Array<{ conversationId: string }>>(appOnly).map((r) => r.conversationId),
+    ).toEqual([appId]);
+
+    const badSource = context(false, instance.env);
+    expect(await runCli(["ls", "--source", "web"], badSource)).toBe(2);
+
+    const readCli = context(false, instance.env);
+    expect(await runCli(["read", cliId, "--json"], readCli)).toBe(0);
+    expect(stdoutJson<{ reply: string; status: string }>(readCli)).toMatchObject({
+      reply: "hello from cli",
+      status: "done",
+    });
+  });
 });

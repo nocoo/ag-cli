@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export interface ConversationSummaryRow {
@@ -10,12 +10,14 @@ export interface ConversationSummaryRow {
   last_modified_time: string | null;
   workspace_uris: string | null;
   status: string;
+  source: string | null;
   project_id: string | null;
   parent_conversation_id: string | null;
   nesting_depth: number;
   not_fully_idle: number;
   killed: number;
   last_user_input_step_index: number | null;
+  app_data_dir: string | null;
 }
 
 export interface BrainArtifact {
@@ -37,6 +39,7 @@ function toRow(raw: RawRow): ConversationSummaryRow {
     last_modified_time: text(raw.last_modified_time),
     workspace_uris: text(raw.workspace_uris),
     status: String(raw.status),
+    source: text(raw.source),
     project_id: text(raw.project_id),
     parent_conversation_id: text(raw.parent_conversation_id),
     nesting_depth: Number(raw.nesting_depth),
@@ -46,6 +49,7 @@ function toRow(raw: RawRow): ConversationSummaryRow {
       raw.last_user_input_step_index === null || raw.last_user_input_step_index === undefined
         ? null
         : Number(raw.last_user_input_step_index),
+    app_data_dir: text(raw.app_data_dir),
   };
 }
 
@@ -90,6 +94,50 @@ export class SummariesReader {
 
 export function openSummariesReader(dbPath: string): SummariesReader | null {
   return SummariesReader.open(dbPath);
+}
+
+const SAFE_DIR_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const ARCHIVED_PBTXT_RE = /\barchived\s*:\s*true\b/;
+
+export function resolveConversationDataDir(
+  antigravityDir: string,
+  conversationId: string,
+  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir">,
+): string {
+  if (existsSync(join(antigravityDir, "brain", conversationId))) {
+    return antigravityDir;
+  }
+  const explicit = summary?.app_data_dir?.trim() ?? "";
+  const candidate =
+    explicit.length > 0
+      ? explicit
+      : summary?.source === "CORTEX_TRAJECTORY_SOURCE_CLI"
+        ? "antigravity-cli"
+        : "";
+  if (
+    candidate.length > 0 &&
+    candidate !== "." &&
+    candidate !== ".." &&
+    SAFE_DIR_SEGMENT_RE.test(candidate)
+  ) {
+    const siblingDir = join(dirname(antigravityDir), candidate);
+    if (existsSync(join(siblingDir, "brain", conversationId))) {
+      return siblingDir;
+    }
+  }
+  return antigravityDir;
+}
+
+export function isConversationArchived(dataDir: string, conversationId: string): boolean {
+  const annotationPath = join(dataDir, "annotations", `${conversationId}.pbtxt`);
+  if (!existsSync(annotationPath)) {
+    return false;
+  }
+  try {
+    return ARCHIVED_PBTXT_RE.test(readFileSync(annotationPath, "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 export function listBrainArtifacts(brainDir: string, conversationId: string): BrainArtifact[] {

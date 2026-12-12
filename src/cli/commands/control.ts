@@ -19,7 +19,10 @@ export async function runControlCommand(
   args: string[],
   context: { env: Record<string, string | undefined>; stdout: StreamLike },
 ): Promise<number> {
-  const flags = parseCommandFlags(args, { booleans: ["json", "purge-brain"], values: [] });
+  const flags = parseCommandFlags(args, {
+    booleans: ["json", "purge-brain", "delete"],
+    values: [],
+  });
   if (flags.positionals.length !== 1) {
     throw new AgCliError("invalid_usage", `${verb} requires exactly one target`);
   }
@@ -73,10 +76,11 @@ export async function runControlCommand(
     }
 
     assertUuid(conversationId);
+    const deleteUpstream = flags.flags.has("delete");
     const row = store.findByConversationId(conversationId);
-    if (row === undefined) {
+    if (row === undefined && !deleteUpstream) {
       throw new AgCliError("not_found", `conversation ${conversationId} is not managed by ag-cli`, {
-        hint: "Only ag-cli-registered conversations can be removed.",
+        hint: "Only ag-cli-registered conversations can be removed, or pass --delete to delete the upstream conversation.",
       });
     }
     const brainTarget = join(paths.brainDir, conversationId);
@@ -85,7 +89,18 @@ export async function runControlCommand(
         hint: "Brain artifacts must stay inside the brain root.",
       });
     }
-    store.removeConversation(conversationId);
+    if (deleteUpstream) {
+      const client = await AgentApiClient.connect({
+        antigravityDir: paths.antigravityDir,
+        agentapiBin: paths.agentapiBin,
+        baseEnv: context.env,
+      });
+      await client.deleteConversation(conversationId);
+    }
+    const removed = row !== undefined;
+    if (removed) {
+      store.removeConversation(conversationId);
+    }
     let purgedBrain = false;
     if (flags.flags.has("purge-brain")) {
       rmSync(brainTarget, { recursive: true, force: true });
@@ -93,9 +108,10 @@ export async function runControlCommand(
     }
     emitControlResult(context, flags.flags.has("json"), {
       conversationId,
-      shortId: `c${row.shortId}`,
-      removed: true,
+      shortId: row === undefined ? null : `c${row.shortId}`,
+      removed,
       purgedBrain,
+      ...(deleteUpstream ? { deleted: true } : {}),
     });
     return 0;
   } finally {

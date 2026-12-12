@@ -10,7 +10,7 @@ import {
 import { assertInside } from "../../infra/path-safety";
 import { resolvePaths } from "../../infra/paths";
 import { StateStore } from "../../infra/state-store";
-import { openSummariesReader } from "../../infra/summaries-reader";
+import { openSummariesReader, resolveConversationDataDir } from "../../infra/summaries-reader";
 import { AgCliError } from "../../types/protocol";
 import { emitJson, emitText, resolveMode, type StreamLike } from "../format";
 import { parseCommandFlags } from "../index";
@@ -73,8 +73,15 @@ export async function runReadCommand(
 
     if (flags.values.has("artifact")) {
       const name = flags.values.get("artifact") as string;
-      const conversationDir = join(paths.brainDir, target.conversationId);
-      assertInside(paths.brainDir, conversationDir, {
+      const summary = reader?.getConversation(target.conversationId);
+      const dataDir = resolveConversationDataDir(
+        paths.antigravityDir,
+        target.conversationId,
+        summary,
+      );
+      const brainRoot = join(dataDir, "brain");
+      const conversationDir = join(brainRoot, target.conversationId);
+      assertInside(brainRoot, conversationDir, {
         mustExist: true,
         hint: "Conversation brain directories must stay inside the brain root.",
       });
@@ -94,7 +101,7 @@ export async function runReadCommand(
     const steps = flags.flags.has("full")
       ? mergeFullSteps(
           observation.steps,
-          loadFullTranscriptSteps(paths.antigravityDir, target.conversationId),
+          loadFullTranscriptSteps(observation.dataDir, target.conversationId),
         )
       : observation.steps;
     const turns = segmentTurns(steps);

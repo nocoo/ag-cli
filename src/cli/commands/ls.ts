@@ -39,8 +39,8 @@ export async function runLsCommand(
   context: { env: Record<string, string | undefined>; stdout: StreamLike },
 ): Promise<number> {
   const flags = parseCommandFlags(args, {
-    booleans: ["json", "all", "children", "managed"],
-    values: ["status", "project", "limit"],
+    booleans: ["json", "all", "children", "managed", "include-archived"],
+    values: ["status", "project", "limit", "source"],
     repeatables: ["label"],
   });
   if (flags.positionals.length !== 0) {
@@ -79,6 +79,11 @@ export async function runLsCommand(
   if (projectFlag !== undefined && (projectQuery === undefined || projectQuery.length === 0)) {
     throw new AgCliError("invalid_usage", "--project requires a non-empty project id or name");
   }
+  const sourceFilter = flags.values.get("source");
+  if (sourceFilter !== undefined && sourceFilter !== "app" && sourceFilter !== "cli") {
+    throw new AgCliError("invalid_usage", `--source expects app|cli, got ${sourceFilter}`);
+  }
+  const includeArchived = flags.flags.has("include-archived");
   const limitRaw = flags.values.get("limit");
   const limit = parsePositiveLimit(limitRaw);
 
@@ -134,6 +139,15 @@ export async function runLsCommand(
         continue;
       }
       const observation = observeConversation(paths, reader, candidate.conversationId, store);
+      if (!includeArchived && observation.archived) {
+        continue;
+      }
+      if (sourceFilter !== undefined) {
+        const isCli = candidate.summary?.source === "CORTEX_TRAJECTORY_SOURCE_CLI";
+        if ((sourceFilter === "cli") !== isCli) {
+          continue;
+        }
+      }
       if (statusFilter !== undefined && observation.status !== statusFilter) {
         continue;
       }

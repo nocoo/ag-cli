@@ -107,6 +107,15 @@ export async function runSendCommand(
       if (ticket !== undefined) {
         store.rollbackDelivery(resolved.conversationId, ticket);
       }
+      if (
+        asUser &&
+        error instanceof AgCliError &&
+        error.message.toLowerCase().includes("sidecar")
+      ) {
+        throw new AgCliError(error.kind, error.message, {
+          hint: "The --as-user flag is restricted to Antigravity sidecars (e.g. scheduled automations). Omit --as-user when calling from an external terminal.",
+        });
+      }
       throw error;
     }
     const row = store.findByConversationId(resolved.conversationId) as {

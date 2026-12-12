@@ -51,12 +51,14 @@ const SUMMARIES_SCHEMA = `
     last_modified_time TEXT,
     workspace_uris TEXT,
     status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+    source TEXT NOT NULL DEFAULT '',
     project_id TEXT,
     parent_conversation_id TEXT,
     nesting_depth INTEGER NOT NULL DEFAULT 0,
     not_fully_idle INTEGER NOT NULL DEFAULT 0,
     killed INTEGER NOT NULL DEFAULT 0,
-    last_user_input_step_index INTEGER
+    last_user_input_step_index INTEGER,
+    app_data_dir TEXT NOT NULL DEFAULT ''
   );
 `;
 
@@ -198,11 +200,15 @@ export function startMockLanguageServer(options: MockRpcOptions = {}): Promise<M
     const url = req.url ?? "";
     const rpcMethod = url.startsWith("/exa.language_server_pb.LanguageServerService/")
       ? url.slice("/exa.language_server_pb.LanguageServerService/".length)
-      : null;
+      : url.startsWith("/product.v1.ConversationService/")
+        ? url.slice("/product.v1.ConversationService/".length)
+        : null;
+    const csrfHeader = (req.headers["x-codeium-csrf-token"] ??
+      req.headers["x-antigravity-csrf-token"]) as string | undefined;
     requests.push({
       method: req.method,
       url,
-      csrf: req.headers["x-codeium-csrf-token"] as string | undefined,
+      csrf: csrfHeader,
     });
     const reply = (status: number, body: unknown) => {
       let raw = "";
@@ -220,7 +226,7 @@ export function startMockLanguageServer(options: MockRpcOptions = {}): Promise<M
           rpcCalls.push({
             method: rpcMethod,
             body: parsed,
-            csrf: req.headers["x-codeium-csrf-token"] as string | undefined,
+            csrf: csrfHeader,
           });
         }
         let payload = body;

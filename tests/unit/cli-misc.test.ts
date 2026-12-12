@@ -651,4 +651,19 @@ describe("--version and update command", () => {
     ).toBe(2);
     expect(await runCli(["update", "--version", "1.0.0;rm"], context(false, instance.env))).toBe(2);
   });
+
+  it("prints detailed per-command help for --help", async () => {
+    const lsHelp = context(true, {});
+    expect(await runCli(["ls", "--help"], lsHelp)).toBe(0);
+    expect(stdoutText(lsHelp)).toContain("--include-archived");
+    expect(stdoutText(lsHelp)).toContain("--source");
+
+    const archiveHelp = context(true, {});
+    expect(await runCli(["archive", "--help"], archiveHelp)).toBe(0);
+    expect(stdoutText(archiveHelp)).toContain("--unarchive");
+
+    const rmHelp = context(true, {});
+    expect(await runCli(["rm", "--help"], rmHelp)).toBe(0);
+    expect(stdoutText(rmHelp)).toContain("--delete");
+  });
 });

@@ -1390,4 +1390,64 @@ describe("control commands", () => {
     expect(await runCli(["rm", "ephemeral"], rmCtx)).toBe(0);
     expect(stdoutJson<{ removed: boolean }>(rmCtx).removed).toBe(true);
   });
+
+  it("supports rm --delete for managed and unmanaged conversations via ConversationService", async () => {
+    const { instance, server } = await prepared();
+    const runCtx = context(false, instance.env);
+    await runCli(["run", "--bg", "--json", "--name", "to-delete", "task"], runCtx);
+    const managedId = stdoutJson<{ conversationId: string }>(runCtx).conversationId;
+
+    const rmManaged = context(false, instance.env);
+    expect(await runCli(["rm", "--delete", "to-delete"], rmManaged)).toBe(0);
+    expect(stdoutJson<{ removed: boolean; deleted: boolean }>(rmManaged)).toMatchObject({
+      removed: true,
+      deleted: true,
+    });
+
+    const created = runAgentapi(instance, ["new-conversation", "unmanaged"]);
+    const unmanagedId = (JSON.parse(created.stdout) as { conversationId: string }).conversationId;
+    const rmUnmanaged = context(false, instance.env);
+    expect(await runCli(["rm", "--delete", unmanagedId], rmUnmanaged)).toBe(0);
+    expect(
+      stdoutJson<{ removed: boolean; deleted: boolean; shortId: string | null }>(rmUnmanaged),
+    ).toMatchObject({
+      removed: false,
+      deleted: true,
+      shortId: null,
+    });
+    expect(
+      server.rpcCalls.filter((call) => call.method === "DeleteConversation").map((c) => c.body),
+    ).toEqual([{ conversationId: managedId }, { conversationId: unmanagedId }]);
+  });
+
+  it("archives and unarchives conversations via ConversationService", async () => {
+    const { instance, server } = await prepared();
+    const runCtx = context(false, instance.env);
+    await runCli(["run", "--bg", "--json", "--name", "arch-me", "task"], runCtx);
+    const id = stdoutJson<{ conversationId: string }>(runCtx).conversationId;
+
+    const archCtx = context(false, instance.env);
+    expect(await runCli(["archive", "arch-me"], archCtx)).toBe(0);
+    expect(stdoutJson<{ archived: boolean; shortId: string; name: string }>(archCtx)).toMatchObject(
+      {
+        archived: true,
+        shortId: "c1",
+        name: "arch-me",
+      },
+    );
+
+    const unarchTty = context(true, instance.env);
+    expect(await runCli(["archive", "--unarchive", "arch-me"], unarchTty)).toBe(0);
+    expect(stdoutText(unarchTty)).toContain("unarchived c1 (arch-me)");
+
+    expect(
+      server.rpcCalls.filter((call) => call.method === "UpdateConversation").map((c) => c.body),
+    ).toEqual([
+      { conversationId: id, annotations: { archived: true } },
+      { conversationId: id, annotations: { archived: false } },
+    ]);
+
+    const bad = context(false, instance.env);
+    expect(await runCli(["archive"], bad)).toBe(2);
+  });
 });

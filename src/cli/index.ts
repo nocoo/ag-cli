@@ -1,4 +1,5 @@
 import { AgCliError } from "../types/protocol";
+import { runArchiveCommand } from "./commands/archive";
 import { runControlCommand } from "./commands/control";
 import { runEventsCommand } from "./commands/events";
 import { runGetCommand } from "./commands/get";
@@ -42,7 +43,8 @@ Conversations
   read [c]                    Print the latest reply and artifacts (--steps: show trace)
   label <c> <k=v...>          Set or clear labels (key= removes)
   kill <c>                    Cancel a running turn or mark conversation terminated
-  rm <c>                      Remove a conversation from registry (--purge-brain: delete files)
+  rm <c>                      Remove a conversation from registry (--purge-brain / --delete)
+  archive <c>                 Archive or --unarchive a conversation via ConversationService
 
 Talk & Wait
   send <c> <text>             Send a message to a conversation (--wait: wait for turn)
@@ -62,7 +64,171 @@ Run ag-cli --version for version info or ag-cli --skill for the embedded manual.
 
 <c> is a target like c7, a name (clip-worker), a UUID prefix, or a full UUID.
 Piped output is JSON except run (text summary) and read (Markdown reply).
-Use ag-cli --help to list commands.`;
+Use ag-cli <command> --help for exact arguments.`;
+
+const COMMAND_HELP: Record<string, string> = {
+  run: `Usage: ag-cli run [options] [template] <prompt>
+
+Start (or --reuse) a conversation and wait until done, blocked, error, or timeout.
+
+Options:
+  --bg                  Dispatch and return immediately without waiting
+  --name <name>         Assign a unique alias (^[a-z0-9][a-z0-9_-]{0,31}$)
+  --reuse               Reuse an active conversation with --name if it exists
+  --cwd <dir>           Working directory (auto-resolves matching project)
+  --project <id|name>   Bind to a specific Antigravity project
+  --model <model>       Model tier (flash_lite|flash|pro) or exact model ID
+  --profile <profile>   Pass --profile to agentapi new-conversation
+  --title <title>       Sidebar title (defaults to --name or prompt prefix)
+  --label <k=v>         Attach label (repeatable)
+  --parent <c>          Explicit parent conversation
+  --no-parent           Do not bind caller as parent
+  --no-notify           Do not inject <ag-cli> callback envelope
+  --raw                 Send prompt verbatim without envelope or cwd context
+  --timeout <sec>       Wait timeout in seconds (default 180; 0 waits forever)
+  --json                Force JSON output`,
+  ls: `Usage: ag-cli ls [options]
+
+List active conversations (piped output is JSON).
+
+Options:
+  --all                 Include killed and unmanaged conversations
+  --managed             Only list ag-cli managed conversations
+  --include-archived    Include archived conversations
+  --source <app|cli>    Filter by Antigravity surface (app or cli)
+  --status <status>     Filter by idle|working|done|blocked|error
+  --project <id|name>   Filter by project ID or name
+  --label <k=v>         Filter by label (repeatable, AND)
+  --children            Only list children of the caller conversation
+  --limit <n>           Maximum rows to return
+  --json                Force JSON output`,
+  get: `Usage: ag-cli get [options] [c]
+
+Show observed status, model, turn count, tokens, labels, and artifacts.
+
+Options:
+  --json                Force JSON output`,
+  read: `Usage: ag-cli read [options] [c]
+
+Print the latest reply and artifacts, or trace steps.
+
+Options:
+  --turns <n>           Include the last N turns (default 1)
+  --steps               Show step trace instead of final reply
+  --lines <n>           Limit --steps output to last N lines (default 50)
+  --full                Merge untruncated fields from transcript_full.jsonl
+  --artifact <name>     Print a single brain artifact file verbatim
+  --json                Force JSON output`,
+  label: `Usage: ag-cli label [options] <c> <k=v...>
+
+Set or clear labels on a managed conversation (use key= to remove).
+
+Options:
+  --json                Force JSON output`,
+  kill: `Usage: ag-cli kill [options] <c>
+
+Cancel any running turn and mark the conversation terminated in state.db.
+
+Options:
+  --json                Force JSON output`,
+  rm: `Usage: ag-cli rm [options] <c>
+
+Remove a conversation from state.db (accepts terminated aliases after kill).
+
+Options:
+  --purge-brain         Delete local brain/<id> artifact directory
+  --delete              Permanently delete upstream via ConversationService
+  --json                Force JSON output`,
+  archive: `Usage: ag-cli archive [options] <c>
+
+Archive or unarchive a conversation via product.v1.ConversationService.
+
+Options:
+  --unarchive           Clear archived flag instead of archiving
+  --json                Force JSON output`,
+  send: `Usage: ag-cli send [options] <c> <text>
+
+Send a follow-up message to an existing conversation.
+
+Options:
+  --wait                Wait until the new turn settles
+  --timeout <sec>       Wait timeout in seconds (default 180)
+  --if <status>         Require current status (idle|done|working); exit 3 on mismatch
+  --force               Allow sending to a blocked conversation
+  --title <title>       Message title (cannot be combined with --as-user)
+  --as-user             Send as user (restricted to Antigravity sidecars)
+  --model <model>       Override model (requires --as-user)
+  --no-notify           Do not inject <ag-cli> callback envelope
+  --raw                 Send text verbatim
+  --json                Force JSON output`,
+  wait: `Usage: ag-cli wait [options] [c]
+
+Event-driven wait until done, blocked, error, message, or timeout (exit 124).
+
+Options:
+  --children <any|all>  Wait on caller's (or target's) child conversations
+  --timeout <sec>       Wait timeout in seconds (default 180; 0 waits forever)
+  --json                Force JSON output`,
+  interrupt: `Usage: ag-cli interrupt [options] <c>
+
+Cancel the currently running turn while keeping the conversation active.
+
+Options:
+  --json                Force JSON output`,
+  status: `Usage: ag-cli status [options]
+
+Inspect Antigravity daemon, conversation_summaries.db, agentapi, and state.db.
+
+Options:
+  --json                Force JSON output`,
+  doctor: `Usage: ag-cli doctor [options]
+
+Alias for ag-cli status.
+
+Options:
+  --json                Force JSON output`,
+  events: `Usage: ag-cli events [options]
+
+Stream live state, step, turn, artifact, and heartbeat events (NDJSON when piped).
+
+Options:
+  --target <c>          Follow a single conversation
+  --children-of <c>     Follow children of a conversation
+  --label <k=v>         Filter by label (repeatable)
+  --heartbeat-ms <ms>   Heartbeat interval in ms (default 15000)
+  --json                Force JSON Lines output`,
+  projects: `Usage: ag-cli projects [options]
+
+List registered Antigravity projects from the local language server.
+
+Options:
+  --json                Force JSON output`,
+  models: `Usage: ag-cli models [options]
+
+List available Antigravity models and remaining quota.
+
+Options:
+  --json                Force JSON output`,
+  templates: `Usage: ag-cli templates [options]
+
+List role templates under ~/.config/ag-cli/templates/*.md.
+
+Options:
+  --json                Force JSON output`,
+  update: `Usage: ag-cli update [options]
+
+Check or install @nocoo/ag updates from npm.
+
+Options:
+  --check               Check for updates without installing
+  --version <ver>       Install a specific version
+  --registry <url>      Explicit npm registry URL
+  --force               Reinstall even if already up to date
+  --json                Force JSON output`,
+  schema: `Usage: ag-cli schema
+
+Print the CLI/API JSON Schema to stdout.`,
+};
 
 export function parseCommandFlags(
   args: string[],
@@ -157,7 +323,8 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
       if (flagArgs.includes("--help") || flagArgs.includes("-h")) {
         emitText(
           context.stdout,
-          `Usage: ag-cli ${command} [options]\n\nRun ag-cli --help for the full command list.`,
+          COMMAND_HELP[command] ??
+            `Usage: ag-cli ${command} [options]\n\nRun ag-cli --help for the full command list.`,
         );
         return 0;
       }
@@ -203,6 +370,9 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
     }
     if (command === "interrupt" || command === "kill" || command === "rm") {
       return await runControlCommand(command, args, context);
+    }
+    if (command === "archive") {
+      return await runArchiveCommand(args, context);
     }
     throw new AgCliError("invalid_usage", `unknown command ${command}`, {
       hint: "Run ag-cli --help.",

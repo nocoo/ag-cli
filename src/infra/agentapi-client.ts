@@ -203,8 +203,14 @@ export class AgentApiClient {
     return unwrapAgentapiResponse(payload, "conversationMetadata");
   }
 
-  private async rpc<T>(method: string, body: Record<string, unknown>): Promise<T> {
+  private async rpc<T>(
+    method: string,
+    body: Record<string, unknown>,
+    options: { service?: string; csrfHeader?: string; connectProtocol?: boolean } = {},
+  ): Promise<T> {
     const payload = JSON.stringify(body);
+    const service = options.service ?? "exa.language_server_pb.LanguageServerService";
+    const csrfHeader = options.csrfHeader ?? "x-codeium-csrf-token";
     return new Promise<T>((resolvePromise, rejectOnce) => {
       let settled = false;
       let responseRef: import("node:http").IncomingMessage | undefined;
@@ -226,17 +232,22 @@ export class AgentApiClient {
         resolvePromise(value);
       };
 
+      const headers: Record<string, string | number> = {
+        "content-type": "application/json",
+        [csrfHeader]: this.daemon.csrfToken,
+        "content-length": Buffer.byteLength(payload),
+      };
+      if (options.connectProtocol === true) {
+        headers["connect-protocol-version"] = "1";
+      }
+
       const req = request(
         {
           host: "127.0.0.1",
           port: this.daemon.httpPort,
-          path: `/exa.language_server_pb.LanguageServerService/${method}`,
+          path: `/${service}/${method}`,
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-codeium-csrf-token": this.daemon.csrfToken,
-            "content-length": Buffer.byteLength(payload),
-          },
+          headers,
         },
         (response) => {
           let raw = "";
@@ -374,6 +385,41 @@ export class AgentApiClient {
 
   async cancelCascadeInvocation(conversationId: string): Promise<void> {
     await this.rpc("CancelCascadeInvocation", { cascadeId: conversationId });
+  }
+
+  async updateConversationAnnotations(
+    conversationId: string,
+    annotations: {
+      title?: string;
+      archived?: boolean;
+      pinned?: boolean;
+      starred?: boolean;
+      tags?: string[];
+    },
+  ): Promise<Record<string, unknown>> {
+    assertUuid(conversationId, "upstream");
+    return this.rpc<Record<string, unknown>>(
+      "UpdateConversation",
+      { conversationId, annotations },
+      {
+        service: "product.v1.ConversationService",
+        csrfHeader: "x-antigravity-csrf-token",
+        connectProtocol: true,
+      },
+    );
+  }
+
+  async deleteConversation(conversationId: string): Promise<void> {
+    assertUuid(conversationId, "upstream");
+    await this.rpc<Record<string, unknown>>(
+      "DeleteConversation",
+      { conversationId },
+      {
+        service: "product.v1.ConversationService",
+        csrfHeader: "x-antigravity-csrf-token",
+        connectProtocol: true,
+      },
+    );
   }
 
   async listModels(): Promise<ModelSummary[]> {

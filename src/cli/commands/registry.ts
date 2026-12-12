@@ -16,7 +16,9 @@ import type { StateStore } from "../../infra/state-store";
 import {
   type BrainArtifact,
   type ConversationSummaryRow,
+  isConversationArchived,
   listBrainArtifacts,
+  resolveConversationDataDir,
   type SummariesReader,
 } from "../../infra/summaries-reader";
 
@@ -24,6 +26,8 @@ const INBOUND_TYPES = new Set(["USER_INPUT", "SYSTEM_MESSAGE"]);
 
 export interface ConversationObservation {
   conversationId: string;
+  dataDir: string;
+  archived: boolean;
   summary: ConversationSummaryRow | undefined;
   managed: ReturnType<StateStore["findByConversationId"]>;
   model: string | null;
@@ -149,9 +153,12 @@ export function observeConversation(
   reader: SummariesReader | null,
   conversationId: string,
   store: StateStore | null = null,
-  steps: TranscriptStep[] = loadTranscriptSteps(paths.antigravityDir, conversationId),
+  stepsArg?: TranscriptStep[],
 ): ConversationObservation {
   const summary = reader?.getConversation(conversationId);
+  const dataDir = resolveConversationDataDir(paths.antigravityDir, conversationId, summary);
+  const steps = stepsArg ?? loadTranscriptSteps(dataDir, conversationId);
+  const archived = isConversationArchived(dataDir, conversationId);
   const managed = store?.findByConversationId(conversationId) ?? undefined;
   const watermarkStep = managed?.watermarkStep ?? -1;
   const turns = segmentTurns(steps);
@@ -181,13 +188,15 @@ export function observeConversation(
   }
   return {
     conversationId,
+    dataDir,
+    archived,
     summary,
     managed,
     model: latestModel(steps) ?? managed?.model ?? null,
     steps,
     turns,
     telemetry: aggregateTelemetry(steps),
-    artifacts: listBrainArtifacts(paths.brainDir, conversationId),
+    artifacts: listBrainArtifacts(join(dataDir, "brain"), conversationId),
     status,
     watermarkStep,
   };

@@ -833,4 +833,28 @@ describe("Connect RPC helpers", () => {
       expect((error as AgCliError).message).toContain("ListProjects");
     }
   });
+
+  it("calls product.v1.ConversationService for UpdateConversation and DeleteConversation", async () => {
+    const instance = sandbox();
+    const id = "11111111-1111-4111-8111-111111111111";
+    const client = await connectedClient(instance, {
+      responses: {
+        UpdateConversation: { id, annotations: { archived: true } },
+        DeleteConversation: {},
+      },
+    });
+    const updated = await client.updateConversationAnnotations(id, { archived: true });
+    expect(updated).toMatchObject({ id });
+    await client.deleteConversation(id);
+
+    const server = servers[0];
+    const updateReq = server?.requests.find((r) =>
+      r.url?.includes("/product.v1.ConversationService/UpdateConversation"),
+    );
+    const deleteReq = server?.requests.find((r) =>
+      r.url?.includes("/product.v1.ConversationService/DeleteConversation"),
+    );
+    expect(updateReq?.csrf).toBe(server?.csrfToken);
+    expect(deleteReq?.csrf).toBe(server?.csrfToken);
+  });
 });
