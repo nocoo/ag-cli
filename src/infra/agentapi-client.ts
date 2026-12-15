@@ -87,7 +87,9 @@ export class AgentApiClient {
     const env: Record<string, string> = {};
     const apply = (source: Record<string, string | undefined>): void => {
       for (const [key, value] of Object.entries(source)) {
-        if (typeof value === "string") {
+        // Antigravity shells inject ANTIGRAVITY_SOURCE_METADATA; forwarding it makes
+        // language_server reject cross-project calls with PermissionDenied.
+        if (typeof value === "string" && !key.startsWith("ANTIGRAVITY_")) {
           env[key] = value;
         }
       }
@@ -99,8 +101,6 @@ export class AgentApiClient {
     const projectId = projectIdOverride ?? this.projectId;
     if (projectId !== undefined && projectId.length > 0) {
       env.ANTIGRAVITY_PROJECT_ID = projectId;
-    } else {
-      delete env.ANTIGRAVITY_PROJECT_ID;
     }
     return env;
   }

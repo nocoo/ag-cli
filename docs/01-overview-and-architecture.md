@@ -97,7 +97,7 @@
 ```
 
 ### 4.1 关键通道分工
-- **控制面（写操作）**：通过 `DaemonDiscovery` 获取本机存活的 `language_server` 端口与 `csrfToken`，优先经由官方 `agentapi` 二进制（或直连 `http://localhost:<httpPort>/exa.language_server_pb.LanguageServerService/*`）创建会话、注入消息、查询元数据。
+- **控制面（写操作）**：通过 `DaemonDiscovery` 获取本机存活的 `language_server` 端口与 `csrfToken`，优先经由官方 `agentapi` 二进制（或直连 `http://localhost:<httpPort>/exa.language_server_pb.LanguageServerService/*`）创建会话、注入消息、查询元数据。调用 `agentapi` 时净化子进程环境，剔除全部继承的 `ANTIGRAVITY_*` 会话标识（尤其 `ANTIGRAVITY_SOURCE_METADATA`），仅注入自身解析出的 LS 地址、CSRF Token 与目标项目 ID，避免 Antigravity 会话内发起的跨项目调用被 `PermissionDenied` 拦截。
 - **观测面（读操作）**：以只读模式读取 `~/.gemini/antigravity/conversation_summaries.db` 获取全局索引，并通过增量偏移量（byte offset）监听与解析 `brain/<conv_id>/.system_generated/logs/transcript.jsonl`（按需回溯 `transcript_full.jsonl`）获取实时步骤、推理状态与 Token 消耗。
 - **元数据面（包装层自有状态）**：`ag-cli` 自身维护轻量级 `~/.local/share/ag-cli/state.db`，仅存放 Antigravity 原生数据库不提供的本地包装元数据（短 ID `cN` 自增分配、全局唯一别名 `name`、用户自定义 `labels`、父子/跨界调用关联、`watermark_step` 投递水位线）。
 

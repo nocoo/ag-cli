@@ -177,35 +177,62 @@ describe("agentapi subprocess wrappers", () => {
     ]);
   });
 
-  it("clears inherited ANTIGRAVITY_PROJECT_ID when unbound while preserving ANTIGRAVITY_SOURCE_METADATA", async () => {
+  it("strips inherited Antigravity session env before injecting its own control variables", async () => {
     const instance = sandbox();
     initSummariesDb(instance);
     const client = await connectedClient(instance, {
       baseEnv: {
         ...process.env,
+        AG_CLI_TEST_MARKER: "kept",
         ANTIGRAVITY_PROJECT_ID: "stale-parent-proj",
         ANTIGRAVITY_SOURCE_METADATA: '{"tool":{"name":"test"}}',
+        ANTIGRAVITY_CONVERSATION_ID: "22222222-2222-4222-8222-222222222222",
+        ANTIGRAVITY_TRAJECTORY_ID: "33333333-3333-4333-8333-333333333333",
+        ANTIGRAVITY_AGENT: "1",
       },
     });
+    const capturedPath = join(instance.root, "captured-env.json");
     writeFileSync(
       instance.agentapiBin,
       [
         "#!/usr/bin/env node",
         'const fs = require("node:fs");',
-        `fs.writeFileSync(${JSON.stringify(join(instance.root, "captured-env.json"))}, JSON.stringify({ project: process.env.ANTIGRAVITY_PROJECT_ID ?? null, source: process.env.ANTIGRAVITY_SOURCE_METADATA ?? null }));`,
+        `fs.writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ marker: process.env.AG_CLI_TEST_MARKER ?? null, project: process.env.ANTIGRAVITY_PROJECT_ID ?? null, source: process.env.ANTIGRAVITY_SOURCE_METADATA ?? null, conversation: process.env.ANTIGRAVITY_CONVERSATION_ID ?? null, trajectory: process.env.ANTIGRAVITY_TRAJECTORY_ID ?? null, agent: process.env.ANTIGRAVITY_AGENT ?? null, keys: Object.keys(process.env).filter((key) => key.startsWith("ANTIGRAVITY_")).sort() }));`,
         'console.log(JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111" }));',
       ].join("\n"),
       { mode: 0o755 },
     );
+    const readCaptured = () =>
+      JSON.parse(readFileSync(capturedPath, "utf8")) as {
+        marker: string | null;
+        project: string | null;
+        source: string | null;
+        conversation: string | null;
+        trajectory: string | null;
+        agent: string | null;
+        keys: string[];
+      };
 
     await client.newConversation({ message: "unbound" });
-    const captured = JSON.parse(readFileSync(join(instance.root, "captured-env.json"), "utf8")) as {
-      project: string | null;
-      source: string | null;
-    };
-    expect(captured).toEqual({
+    expect(readCaptured()).toEqual({
+      marker: "kept",
       project: null,
-      source: '{"tool":{"name":"test"}}',
+      source: null,
+      conversation: null,
+      trajectory: null,
+      agent: null,
+      keys: ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS"],
+    });
+
+    await client.newConversation({ message: "bound", projectId: "proj-bound" });
+    expect(readCaptured()).toEqual({
+      marker: "kept",
+      project: "proj-bound",
+      source: null,
+      conversation: null,
+      trajectory: null,
+      agent: null,
+      keys: ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_PROJECT_ID"],
     });
   });
 

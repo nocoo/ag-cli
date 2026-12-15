@@ -104,6 +104,8 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 | `AG_CLI_AGENTAPI_BIN` | `<AG_CLI_ANTIGRAVITY_DIR>/bin/agentapi` | 覆盖 `agentapi` 可执行文件路径（测试时注入 Mock 替身） |
 | `AG_CLI_CALLER_ID` | 自动探测 `$ANTIGRAVITY_CONVERSATION_ID` | 显式覆盖当前调用者会话 ID（如在跨层脚本中手动绑定父会话） |
 
+**控制面子进程环境净化**：`ag-cli` 调用 `agentapi` 时，不继承任何 `ANTIGRAVITY_*` 环境变量（包括 Antigravity 会话内 shell 注入的 `ANTIGRAVITY_SOURCE_METADATA`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_TRAJECTORY_ID`、`ANTIGRAVITY_AGENT` 等），只注入自身解析出的 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 与可选的 `ANTIGRAVITY_PROJECT_ID`。`language_server` 2.40.1 会用 `ANTIGRAVITY_SOURCE_METADATA` 中的源项目比对目标项目并拒绝跨项目调用（`PermissionDenied`），净化后 `ag-cli` 始终以外部调用者身份派发，Antigravity 会话内与外部终端行为一致。调用者身份（`AG_CLI_CALLER_ID` / `ANTIGRAVITY_CONVERSATION_ID`）仅由 `ag-cli` 自身进程读取用于信封与父子关联，不传给子进程。
+
 ### 5.2 `state.db` 表结构（SQLite WAL 模式）
 
 ```sql
