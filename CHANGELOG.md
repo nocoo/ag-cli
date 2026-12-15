@@ -2,6 +2,11 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.4.1] - 2026-12-15
+
+### Fixed
+- Stripped all inherited `ANTIGRAVITY_*` session variables (notably `ANTIGRAVITY_SOURCE_METADATA`) from the `agentapi` child environment before injecting `ag-cli`'s own LS address, CSRF token, and target project ID, so calls dispatched from inside Antigravity session terminals no longer fail cross-project checks with `PermissionDenied`.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
