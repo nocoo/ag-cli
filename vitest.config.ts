@@ -2,6 +2,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    allowOnly: false,
+    passWithNoTests: false,
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
@@ -28,6 +30,7 @@ export default defineConfig({
           name: "integration",
           include: ["tests/integration/**/*.test.ts"],
           environment: "node",
+          allowOnly: false,
         },
       },
       {
@@ -36,6 +39,7 @@ export default defineConfig({
           include: ["tests/e2e/**/*.test.ts"],
           environment: "node",
           globalSetup: ["tests/e2e/global-setup.ts"],
+          allowOnly: false,
         },
       },
     ],
