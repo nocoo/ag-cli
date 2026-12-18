@@ -40,7 +40,7 @@ ag-cli ls --managed --limit 20
 
 ## 开发
 
-开发环境需要 Bun `1.4.4` 与 Node.js `26.13.0`（或兼容版本）。
+开发环境需要 Bun `1.4.4` 与 Node.js `26.15.1`（或兼容版本）。
 
 ```sh
 bun install --frozen-lockfile

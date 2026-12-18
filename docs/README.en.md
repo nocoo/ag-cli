@@ -40,7 +40,7 @@ Target `<c>` accepts an exact `name`, short ID (such as `c7`), unique UUID prefi
 
 ## Development
 
-Development requires Bun `1.4.4` and Node.js `26.13.0` (or compatible versions).
+Development requires Bun `1.4.4` and Node.js `26.15.1` (or compatible versions).
 
 ```sh
 bun install --frozen-lockfile

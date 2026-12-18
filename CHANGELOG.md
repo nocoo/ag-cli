@@ -2,6 +2,12 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.4.2] - 2026-12-18
+
+### Changed
+- Bumped `nocoo/base-ci` pin to `v2026.27` (`a8a3184`) and Node.js to `26.15.1` (CVE-2026-143945).
+- Updated development Node.js version in `README.md` and `docs/README.en.md` to `26.15.1`.
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed
