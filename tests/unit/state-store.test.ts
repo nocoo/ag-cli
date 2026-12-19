@@ -1,7 +1,8 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { StateStore } from "../../src/infra/state-store";
 import type { AgCliError } from "../../src/types/protocol";
 import { createSandbox, type Sandbox } from "../helpers/sandbox";

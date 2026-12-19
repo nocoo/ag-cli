@@ -1,7 +1,8 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { utimesSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import {
   discoverDaemon,
   httpHealthzProbe,

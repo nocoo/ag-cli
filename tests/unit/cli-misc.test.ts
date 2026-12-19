@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { type CliContext, runCli } from "../../src/cli/index";
 import {
   createSandbox,
@@ -168,7 +169,18 @@ describe("templates command", () => {
 
     const ctx = context(false, instance.env);
     await runCli(["templates", "--json"], ctx);
-    expect(stdoutJson<Array<{ name: string; description: string; model: string }>>(ctx)).toEqual([
+    expect(
+      stdoutJson<
+        Array<{
+          name: string;
+          description: string;
+          model: string;
+          profile: string;
+          cwd: string;
+          project: string;
+        }>
+      >(ctx),
+    ).toEqual([
       { name: "minimal", description: "", model: "pro", profile: "", cwd: "", project: "" },
     ]);
   });

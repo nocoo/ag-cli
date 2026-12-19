@@ -1,6 +1,7 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import {
   createSandbox,
   initSummariesDb,

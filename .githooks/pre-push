@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# System0 pre-push gate: every commit that will be pushed is checked in an
+# Zero-dep pre-push gate: every commit that will be pushed is checked in an
 # isolated snapshot of that exact revision.
 # G1 secrets, G2 osv-scanner, B1 build, L3 integration, L4 e2e, P1 package check.
 set -euo pipefail
@@ -36,10 +36,9 @@ verify_installed_versions() {
   local lockfile="$1"
   local root="$2"
   [ -f "$lockfile" ] || return 1
-  node -e '
+  bun -e '
     const fs = require("node:fs");
     const raw = fs.readFileSync(process.argv[1], "utf8");
-    // bun.lock is JSON with trailing commas; normalize before strict parsing
     const lock = JSON.parse(raw.replace(/,(\s*[}\]])/g, "$1"));
     const root = process.argv[2];
     const packages = lock.packages ?? {};
@@ -60,8 +59,6 @@ verify_installed_versions() {
       try {
         installed = JSON.parse(fs.readFileSync(manifest, "utf8")).version;
       } catch {
-        // optional platform binaries are only installed for the current os;
-        // a missing direct dependency is still a provenance failure
         if (direct.has(name)) {
           problems.push(`${name}: missing ${manifest}`);
         }
@@ -96,7 +93,7 @@ for oid in "${unique[@]}"; do
       echo "pre-push: snapshot deps differ from the worktree install; installing in snapshot" >&2
       (
         cd "$snapshot"
-        BUN_CONFIG_REGISTRY=https://registry.npmmirror.com/ bun install --frozen-lockfile
+        bun install --frozen-lockfile --offline
       )
     fi
   fi

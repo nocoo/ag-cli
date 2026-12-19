@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
 import { assertAlias, assertUuid } from "../domain/validation";
 import { AgCliError } from "../types/protocol";
 

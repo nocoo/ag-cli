@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
+
 import { buildEnvelope, detectCallerContext, wrapOutboundPrompt } from "../../src/domain/envelope";
 
 const AG_UUID = "a464a19f-0e6a-4c5f-9d5c-1b2c3d4e5f60";

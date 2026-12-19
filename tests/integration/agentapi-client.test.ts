@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
+
 import { AgentApiClient } from "../../src/infra/agentapi-client";
 import { openSummariesReader } from "../../src/infra/summaries-reader";
 import {

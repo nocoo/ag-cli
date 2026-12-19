@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
+
 import { type CliContext, runCli } from "../../src/cli/index";
 import { resolvePaths } from "../../src/infra/paths";
 import { StateStore } from "../../src/infra/state-store";

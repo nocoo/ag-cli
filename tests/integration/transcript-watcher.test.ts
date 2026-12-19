@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { awaitSettledStatus } from "../../src/cli/commands/await-settled";
 import { resolvePaths } from "../../src/infra/paths";
 import { StateStore } from "../../src/infra/state-store";

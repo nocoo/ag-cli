@@ -12,6 +12,7 @@ import {
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
+
 import { parseTranscriptText, type TranscriptStep } from "../domain/transcript-parser";
 
 export type WatchChangeSource = "transcript" | "summaries" | "state";

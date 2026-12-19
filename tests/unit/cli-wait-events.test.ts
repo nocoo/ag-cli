@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { type CliContext, runCli } from "../../src/cli/index";
 import { resolvePaths } from "../../src/infra/paths";
 import { StateStore } from "../../src/infra/state-store";
@@ -1041,7 +1042,7 @@ describe("events command", () => {
       .event;
     expect(eventDef).toBeDefined();
     for (const line of lines) {
-      const parsed = JSON.parse(line) as Record<string, unknown>;
+      const parsed = JSON.parse(line) as { type: string; at: unknown };
       expect(["created", "status", "step", "turn", "artifact", "heartbeat"]).toContain(parsed.type);
       expect(typeof parsed.at).toBe("string");
     }

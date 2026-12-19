@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
+
 import { compareSemver, updateFromNpm } from "../../src/infra/npm-updater";
 import { createSandbox, readMockNpmCalls, type Sandbox, writeMockNpm } from "../helpers/sandbox";
 

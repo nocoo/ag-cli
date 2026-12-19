@@ -1,6 +1,7 @@
+import { describe, expect, it } from "bun:test";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+
 import { resolveCallerId, resolvePaths } from "../../src/infra/paths";
 
 const USER_HOME = "/home/tester";

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { deriveConversationStatus, type StateFacts } from "../../domain/state-machine";
 import type { ManagedConversation, TargetRegistry } from "../../domain/target-resolver";
 import {
@@ -11,7 +12,7 @@ import {
   type TranscriptTelemetry,
   type TranscriptTurn,
 } from "../../domain/transcript-parser";
-import { type ResolvedPaths, resolveCallerId } from "../../infra/paths";
+import { resolveCallerId, type ResolvedPaths } from "../../infra/paths";
 import type { StateStore } from "../../infra/state-store";
 import {
   type BrainArtifact,

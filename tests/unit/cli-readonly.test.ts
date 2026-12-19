@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { collectBrainIds, observeConversation } from "../../src/cli/commands/registry";
 import type { StreamLike } from "../../src/cli/format";
 import { type CliContext, parseCommandFlags, runCli } from "../../src/cli/index";
@@ -157,16 +158,15 @@ describe("state-backed conversations", () => {
     const ctx = context(false, instance.env);
     const code = await runCli(["ls"], ctx);
     expect(code).toBe(0);
-    const rows =
-      stdoutJson<
-        Array<{
-          shortId: string;
-          name: string;
-          labels: Record<string, string>;
-          project: string;
-          status: string;
-        }>
-      >(ctx);
+    const rows = stdoutJson<
+      Array<{
+        shortId: string;
+        name: string;
+        labels: Record<string, string>;
+        project: string;
+        status: string;
+      }>
+    >(ctx);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       shortId: "c1",
@@ -700,18 +700,17 @@ describe("ls command", () => {
     const ctx = context(false, instance.env);
     const code = await runCli(["ls"], ctx);
     expect(code).toBe(0);
-    const rows =
-      stdoutJson<
-        Array<{
-          conversationId: string;
-          status: string;
-          title: string;
-          turn: number;
-          stepCount: number;
-          shortId: string;
-          name: string;
-        }>
-      >(ctx);
+    const rows = stdoutJson<
+      Array<{
+        conversationId: string;
+        status: string;
+        title: string;
+        turn: number;
+        stepCount: number;
+        shortId: string;
+        name: string;
+      }>
+    >(ctx);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       conversationId,

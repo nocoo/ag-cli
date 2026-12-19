@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Zero-dep pre-commit gate: G1 staged secrets, S2 staged bun fmt & lint,
+# bun.lock mirror purity, S1 bun check, L1 unit coverage (in staged index snapshot).
+set -euo pipefail
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is required but not found in PATH" >&2
+  exit 1
+fi
+gitleaks git --staged --no-banner --redact
+
+bun fmt --staged --no-script
+bun lint --staged --no-script --max-warnings=0
+
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/ag-cli-pre-commit.XXXXXX")
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --force --prefix="$snapshot/"
+
+verify_installed_versions() {
+  local lockfile="$1"
+  local root="$2"
+  [ -f "$lockfile" ] || return 1
+  bun -e '
+    const fs = require("node:fs");
+    const raw = fs.readFileSync(process.argv[1], "utf8");
+    const lock = JSON.parse(raw.replace(/,(\s*[}\]])/g, "$1"));
+    const root = process.argv[2];
+    const packages = lock.packages ?? {};
+    const workspace = lock.workspaces?.[""] ?? {};
+    const direct = new Set([
+      ...Object.keys(workspace.dependencies ?? {}),
+      ...Object.keys(workspace.devDependencies ?? {}),
+    ]);
+    const problems = [];
+    for (const [name, entry] of Object.entries(packages)) {
+      const first = Array.isArray(entry) ? entry[0] : undefined;
+      if (typeof first !== "string") continue;
+      const at = first.lastIndexOf("@");
+      const version = at > 0 ? first.slice(at + 1) : "";
+      if (!/^\d/.test(version)) continue;
+      const manifest = `${root}/node_modules/${name}/package.json`;
+      let installed;
+      try {
+        installed = JSON.parse(fs.readFileSync(manifest, "utf8")).version;
+      } catch {
+        if (direct.has(name)) {
+          problems.push(`${name}: missing ${manifest}`);
+        }
+        continue;
+      }
+      if (installed !== version) {
+        problems.push(`${name}: lock ${version} vs installed ${installed}`);
+      }
+    }
+    if (problems.length > 0) {
+      console.error(problems.join("\n"));
+      process.exit(1);
+    }
+  ' "$lockfile" "$root"
+}
+
+if [ -d node_modules ] && [ ! -e "$snapshot/node_modules" ]; then
+  root_pkg=$(shasum package.json 2>/dev/null | cut -d' ' -f1 || true)
+  root_lock=$(shasum bun.lock 2>/dev/null | cut -d' ' -f1 || true)
+  snap_pkg=$(shasum "$snapshot/package.json" 2>/dev/null | cut -d' ' -f1 || true)
+  snap_lock=$(shasum "$snapshot/bun.lock" 2>/dev/null | cut -d' ' -f1 || true)
+  if [ -n "$root_pkg" ] && [ -n "$root_lock" ] && \
+     [ "$root_pkg" = "$snap_pkg" ] && [ "$root_lock" = "$snap_lock" ] && \
+     verify_installed_versions "$snapshot/bun.lock" "$repo_root"; then
+    ln -s "$repo_root/node_modules" "$snapshot/node_modules"
+  else
+    echo "pre-commit: snapshot deps differ from worktree install; run bun install --offline or --frozen-lockfile" >&2
+    exit 1
+  fi
+fi
+
+if [ -f "$snapshot/bun.lock" ]; then
+  count=$(rg -c '", "https' "$snapshot/bun.lock" || true)
+  if [ -n "$count" ] && [ "$count" != "0" ]; then
+    echo "pre-commit: bun.lock contains $count direct upstream https URLs" >&2
+    exit 1
+  fi
+fi
+
+bun check --no-script --cwd "$snapshot"
+
+if find "$snapshot/src" -name '*.ts' -print -quit 2>/dev/null | grep -q .; then
+  if ! find "$snapshot/tests/unit" -name '*.test.ts' -print -quit 2>/dev/null | grep -q .; then
+    echo "pre-commit: src/**/*.ts exists but no tests/unit/*.test.ts found" >&2
+    exit 1
+  fi
+  (cd "$snapshot" && bun run test:coverage)
+fi
+
+echo "pre-commit: all gates passed"

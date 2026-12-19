@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+
 import { type CallerContext, detectCallerContext, wrapOutboundPrompt } from "../../domain/envelope";
 import { resolveTarget } from "../../domain/target-resolver";
 import { loadTemplate, type ParsedTemplate } from "../../domain/template-parser";

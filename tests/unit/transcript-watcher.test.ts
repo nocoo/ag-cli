@@ -1,22 +1,13 @@
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+
 import { StateStore } from "../../src/infra/state-store";
 import { TranscriptWatcher, type WatchChangeSource } from "../../src/infra/transcript-watcher";
 import { createSandbox, initSummariesDb, type Sandbox } from "../helpers/sandbox";
 
-const readSyncMeter = vi.hoisted(() => ({ bytes: 0 }));
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    readSync: (...args: Parameters<typeof actual.readSync>) => {
-      const read = actual.readSync(...args);
-      readSyncMeter.bytes += read;
-      return read;
-    },
-  };
-});
+const readSyncMeter = { bytes: 0 };
 
 const active: Sandbox[] = [];
 
@@ -375,15 +366,14 @@ describe("close", () => {
     initSummariesDb(instance);
     mkdirSync(logsDir(instance), { recursive: true });
     writeFileSync(transcriptPath(instance), step(0));
-    let watcher: TranscriptWatcher | undefined;
-    watcher = new TranscriptWatcher({
+    const watcher: TranscriptWatcher = new TranscriptWatcher({
       antigravityDir: instance.antigravityDir,
       conversationId: CONVERSATION,
       summariesDbPath: instance.summariesDbPath,
       debounceMs: 5,
       fallbackMs: 20,
       onChange: () => {
-        watcher?.close();
+        watcher.close();
       },
     });
     watcher.start();
@@ -614,16 +604,35 @@ describe("in-place rewrite detection (review F12)", () => {
     });
     watcher.readNewSteps();
 
-    readSyncMeter.bytes = 0;
-    expect(watcher.readNewSteps()).toEqual([]);
-    expect(readSyncMeter.bytes).toBe(0);
+    const realReadSync = fs.readSync;
+    const readSpy = spyOn(fs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offsetOrOpts?: number | fs.ReadOptions,
+      length?: number,
+      position?: fs.ReadPosition | null,
+    ) => {
+      const read =
+        typeof offsetOrOpts === "number"
+          ? realReadSync(fd, buffer, offsetOrOpts, length ?? 0, position ?? null)
+          : realReadSync(fd, buffer, offsetOrOpts);
+      readSyncMeter.bytes += read;
+      return read;
+    }) as typeof realReadSync);
+    try {
+      readSyncMeter.bytes = 0;
+      expect(watcher.readNewSteps()).toEqual([]);
+      expect(readSyncMeter.bytes).toBe(0);
 
-    const extra = step(1);
-    appendFileSync(path, extra);
-    const fresh = watcher.readNewSteps();
-    expect(fresh).toHaveLength(1);
-    expect(readSyncMeter.bytes).toBe(extra.length);
-    watcher.close();
+      const extra = step(1);
+      appendFileSync(path, extra);
+      const fresh = watcher.readNewSteps();
+      expect(fresh).toHaveLength(1);
+      expect(readSyncMeter.bytes).toBe(extra.length);
+    } finally {
+      readSpy.mockRestore();
+      watcher.close();
+    }
   });
 
   it("notices state.db WAL commits through the fallback timer (review R3 F7)", async () => {

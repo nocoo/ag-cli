@@ -4,6 +4,7 @@ import { request } from "node:http";
 import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
 import { assertUuid } from "../domain/validation";
 import { AgCliError } from "../types/protocol";
 import { type DaemonCandidate, discoverDaemon, type HealthProbe } from "./daemon-discovery";
@@ -60,7 +61,7 @@ export class AgentApiClient {
     rpcTimeoutMs?: number;
   }): Promise<AgentApiClient> {
     const daemon = await discoverDaemon(options.antigravityDir, { probe: options.probe });
-    let executable = false;
+    let executable: boolean;
     try {
       accessSync(options.agentapiBin, constants.X_OK);
       executable = true;
@@ -106,7 +107,7 @@ export class AgentApiClient {
   }
 
   private async runAgentapi(args: string[], projectId?: string): Promise<Record<string, unknown>> {
-    let stdout = "";
+    let stdout: string;
     try {
       const result = await execFileAsync(this.agentapiBin, args, {
         env: this.childEnv(projectId),
@@ -214,13 +215,13 @@ export class AgentApiClient {
     return new Promise<T>((resolvePromise, rejectOnce) => {
       let settled = false;
       let responseRef: import("node:http").IncomingMessage | undefined;
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      const deadline: { timer?: ReturnType<typeof setTimeout> } = {};
       const reject = (error: AgCliError): void => {
         if (settled) {
           return;
         }
         settled = true;
-        clearTimeout(deadlineTimer);
+        clearTimeout(deadline.timer);
         rejectOnce(error);
       };
       const resolve = (value: T): void => {
@@ -228,7 +229,7 @@ export class AgentApiClient {
           return;
         }
         settled = true;
-        clearTimeout(deadlineTimer);
+        clearTimeout(deadline.timer);
         resolvePromise(value);
       };
 
@@ -294,7 +295,7 @@ export class AgentApiClient {
           });
         },
       );
-      deadlineTimer = setTimeout(() => {
+      deadline.timer = setTimeout(() => {
         req.destroy();
         responseRef?.destroy();
         reject(new AgCliError("runtime_error", `RPC ${method} deadline exceeded`));

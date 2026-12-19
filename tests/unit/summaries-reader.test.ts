@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import {
   buildFtsQuery,
   isConversationArchived,

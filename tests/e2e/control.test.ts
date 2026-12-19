@@ -1,8 +1,9 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
 import {
   createSandbox,
   initSummariesDb,
@@ -37,7 +38,7 @@ async function runCli(
     if (typeof failure.code === "number") {
       return { status: failure.code, stdout: failure.stdout ?? "", stderr: failure.stderr ?? "" };
     }
-    throw new Error(failure.message);
+    throw new Error(failure.message, { cause: error });
   }
 }
 

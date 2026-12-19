@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { type CliContext, runCli } from "../../src/cli/index";
 import { StateStore } from "../../src/infra/state-store";
 import {

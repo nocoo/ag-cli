@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
+
 import { AgCliError, ERROR_KIND_EXIT_CODES, EXIT_CODES } from "../../src/types/protocol";
 
 describe("EXIT_CODES", () => {

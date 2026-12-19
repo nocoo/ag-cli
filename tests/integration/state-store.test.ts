@@ -1,5 +1,6 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { StateStore } from "../../src/infra/state-store";
 import { createSandbox, initSummariesDb, type Sandbox } from "../helpers/sandbox";
 

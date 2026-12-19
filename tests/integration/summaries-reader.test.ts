@@ -1,7 +1,8 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { listBrainArtifacts, openSummariesReader } from "../../src/infra/summaries-reader";
 import {
   createSandbox,

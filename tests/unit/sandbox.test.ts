@@ -1,6 +1,7 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import {
   createSandbox,
   initSummariesDb,

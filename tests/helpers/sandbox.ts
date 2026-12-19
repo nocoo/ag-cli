@@ -169,7 +169,7 @@ export function projectRpcResponses(
   return {
     ListProjects: { projectIds: projects.map((project) => project.id) },
     ReadProject: (raw: unknown) => {
-      let parsed: { id?: string } = {};
+      let parsed: { id?: string };
       try {
         parsed = JSON.parse(typeof raw === "string" ? raw : "{}") as { id?: string };
       } catch {
@@ -217,7 +217,7 @@ export function startMockLanguageServer(options: MockRpcOptions = {}): Promise<M
       });
       req.on("end", () => {
         if (rpcMethod !== null) {
-          let parsed: unknown = null;
+          let parsed: unknown;
           try {
             parsed = raw.length > 0 ? JSON.parse(raw) : null;
           } catch {

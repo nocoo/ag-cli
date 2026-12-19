@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
+
 import { deriveConversationStatus, type StateFacts } from "../../src/domain/state-machine";
 import type { TranscriptStep } from "../../src/domain/transcript-parser";
 

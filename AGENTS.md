@@ -5,7 +5,7 @@ Docs: [Index](docs/README.md) · [Arch](docs/01-overview-and-architecture.md) ·
 
 ## Commands & Pitfalls
 
-- Activate hooks via `bun run prepare` (`scripts/hooks`); run `bun run build` after edits so symlinked global bins pick up fresh `dist/` artifacts.
+- Activate hooks via `git config core.hooksPath .githooks` (`.githooks/pre-commit` and `.githooks/pre-push`); run `bun run build` after edits so symlinked global bins pick up fresh `dist/` artifacts.
 - `bun run build` emits `dist/index.js`, copies `src/cli/skill.md` -> `dist/skill.md`, and ad-hoc signs Darwin `dist/ag-cli`; verify via `bun run ci:package`.
 - Keep `bun.lock` free of direct `https` URLs (`rg -c '", "https' bun.lock` = 0, enforced by `pre-commit`); rewrite redirect URLs to `""` after installs.
 
@@ -24,4 +24,4 @@ Docs: [Index](docs/README.md) · [Arch](docs/01-overview-and-architecture.md) ·
 Follows `system1-quality` ([quality-slots.yml](.github/workflows/quality-slots.yml)).
 
 - `L2 Runtime`: `N/A` (local macOS CLI wrapper without Worker or platform runtime bindings); all other 11 slots are `enforced` in CI.
-- `L1 Unit`: 90% statements/functions/lines, 85% branches on `src/**/*.ts` excluding `src/types/**` and `src/index.ts` ([vitest.config.ts](vitest.config.ts)).
+- `L1 Unit`: aggregate LCOV gate via `base-ci` `bun-test` (`lcov_gate.ts`): `>= 90%` lines and `>= 90%` functions on `src/**/*.ts` excluding `src/types/**`, `src/index.ts`, `**/*.d.ts`, and `**/*.test.ts` (`bun test --coverage` omits `BRF/BRH` branch metrics; `bun lint` lacks CSS/HTML/`performance/noDelete`/`security/noSecrets`, with secret scanning covered by G1 `gitleaks`).

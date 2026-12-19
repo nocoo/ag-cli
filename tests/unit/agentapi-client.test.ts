@@ -1,7 +1,8 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+
 import { AgentApiClient } from "../../src/infra/agentapi-client";
 import { openSummariesReader } from "../../src/infra/summaries-reader";
 import type { AgCliError } from "../../src/types/protocol";
@@ -134,9 +135,12 @@ describe("agentapi subprocess wrappers", () => {
       project: string | null;
     };
     const server = servers[0];
+    if (server === undefined) {
+      throw new Error("mock server not started");
+    }
     expect(env).toEqual({
-      ls: `127.0.0.1:${server?.port}`,
-      csrf: server?.csrfToken,
+      ls: `127.0.0.1:${server.port}`,
+      csrf: server.csrfToken,
       project: "proj-77",
     });
   });
