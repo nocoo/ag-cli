@@ -2,6 +2,14 @@
 
 All notable changes to `@nocoo/ag` (`ag-cli`) are documented in this file.
 
+## [0.4.3] - 2026-12-19
+
+### Changed
+- Migrated formatting, linting, typechecking, and test tooling to Bun `1.5.0` (`bun fmt`, `bun lint`, `bun check`, `bun test`) with `bunfig.toml`, replacing Biome, Vitest, and standalone `typescript` devDependencies with `@types/bun` `1.5.0`.
+- Moved Git hooks from `scripts/hooks/` to `.githooks/` (removing the `prepare` script) and upgraded `quality-slots.yml` to `nocoo/base-ci` `v2026.28` (`75d55d9`) native Bun actions (`bun-check`, `bun-lint-fmt`, `bun-test`).
+- Enabled `--aot --trim` flags on `bun build --compile` for the `dist/ag-cli` binary.
+- Updated `src/infra/agentapi-client.ts` to avoid redundant variable initializers and store the RPC deadline timeout handle on an object, and reformatted imports/tests for Bun `1.5.0`.
+
 ## [0.4.2] - 2026-12-18
 
 ### Changed
