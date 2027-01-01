@@ -61,14 +61,16 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 ```
 
 ### 3.2 算法规则
-1. **发送前采样**：在 `ag-cli run`（`reuse` 模式）或 `ag-cli send` 调用 `agentapi` 前，先读取当前 `transcript.jsonl` 的最大 `step_index`（若文件尚不存在记为 `-1`），记为 `prevMaxStep`。
-2. **锁定目标水位线**：将期望观测到的新入站消息门槛写入 `state.db`：`watermark_step = prevMaxStep + 1`（注：对于 `new-conversation`，`watermark_step = 0`，即必须至少看到 `step_index = 0` 的 `USER_INPUT` 及后续 `PLANNER_RESPONSE`）。
+1. **发送前采样**：`run --reuse` 和 `send` 按会话摘要定位日志，取日志的最大 `step_index` 与摘要的 `step_count - 1` 中较大者作为 `prevMaxStep`。两者都缺失时记为 `-1`。
+2. **锁定目标水位线**：发送前在 `state.db` 记录 `prevMaxStep + 1`，已有更高水位时保留较高值。新会话从 `0` 开始。若回执的 `stepIndex` 更高，提交时提高水位。其他并发投递失败时不能回滚到已确认的步号之前。
 3. **完成判定条件**：
+   - 等待时，若日志还未到达本轮投递步号，上一轮的错误或审批请求不会结束等待。会话被终止时立即返回。
    - 在 `transcript.jsonl` 中已实际观察到 `step_index >= watermark_step` 且 `type IN ("USER_INPUT", "SYSTEM_MESSAGE")` 的入站步骤；
+   - 已有会话的投递缺少步号时，核对最新入站指令与发出正文的摘要，跳过 App 的低优先级通知。只解析入站消息的结构化外层，正文截断时按需读取完整日志。按日志提供的时间精度排除早于发送的记录。入站时间不可用时不据此认定完成。若最终回复的时间按日志精度明确早于匹配的指令，保留待核对信息并继续等待。回复时间相同或不可用时沿用原判定。确认本轮结束后清除待核对信息。较早派单的迟到回执不能覆盖较新派单的记录。其他派单被拒绝时也会保留已核对的实际步号。
    - 在该入站步骤**之后**，出现了 `type == "PLANNER_RESPONSE"` 且 `status == "DONE"` 且无未决 `tool_calls` 的最终步骤；
    - 并且 `conversation_summaries.db` 中该会话 `status == "CASCADE_RUN_STATUS_IDLE"` 且 `not_fully_idle == 0`。
 4. **水位线清零/推进**：一旦判定 `done` 并更新 `last_turn`，维持 `watermark_step` 为当前已观测入站 step index，保证下次 `ag-cli get` / `ag-cli ls` 幂等得出 `done`。
-5. **投递回滚的所有权**：每次投递通过 `delivery_seq` 单调递增的投递序号登记（`beginDelivery`），发送失败时的回滚（`rollbackDelivery`）仅在该序号仍归本次投递所有时才恢复水位线或删除新建注册行；标签写入同样推进序号，防止并发投递的回滚误删他人成果。同名创建通过 `name_reservations` 在派发前互斥。
+5. **投递回滚的所有权**：每次投递通过 `delivery_seq` 单调递增的投递序号登记（`beginDelivery`），明确拒绝时的回滚（`rollbackDelivery`）仅在该序号仍归本次投递所有时才恢复水位线或删除新建注册行；标签写入同样推进序号，防止并发投递的回滚误删他人成果。子进程异常退出或回执内容矛盾时，保留本次等待起点，避免下一次等待读到旧回复。同名创建通过 `name_reservations` 在派发前互斥。
 
 ---
 
@@ -121,6 +123,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   last_turn       INTEGER NOT NULL DEFAULT 0,        -- 已完成轮次计数
   terminated      INTEGER NOT NULL DEFAULT 0,        -- 1 表示已 ag-cli kill
   delivery_seq    INTEGER NOT NULL DEFAULT 0,        -- 投递序号（回滚所有权判定）
+  receipt_seq     INTEGER NOT NULL DEFAULT 0,        -- 防止迟到回执覆盖较新的记录
+  pending_input   TEXT,                              -- 待核对的正文摘要、发送时间和已采样目录，不保存正文
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );

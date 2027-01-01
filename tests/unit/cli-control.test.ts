@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type CliContext, runCli } from "../../src/cli/index";
+import { AgentApiClient } from "../../src/infra/agentapi-client";
 import { StateStore } from "../../src/infra/state-store";
 import {
   createSandbox,
@@ -545,6 +546,131 @@ describe("run command", () => {
     );
   });
 
+  it("preserves the watermark when agentapi exits unsuccessfully after sending", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout)
+      .conversationId as string;
+    writeFileSync(
+      instance.agentapiBin,
+      readFileSync(instance.agentapiBin, "utf8") +
+        "\nconsole.error(JSON.stringify({error:'not_found'})); process.exitCode=1;\n",
+    );
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", "--raw", id, "already sent"], ctx)).toBe(1);
+    expect(readTranscript(instance, id).at(-1)?.content).toBe("Mock reply for: already sent");
+    expect(stderrText(ctx)).toContain("unconfirmed");
+    const check = context(false, instance.env);
+    expect(await runCli(["get", id], check)).toBe(0);
+    expect(stdoutJson(check)).toMatchObject({ watermarkStep: 3, status: "done" });
+    expect(
+      readMockAgentapiCalls(instance).filter((call) => call.command === "send-message"),
+    ).toHaveLength(1);
+  });
+
+  it("uses a structured rejection on stderr when stdout has no receipt", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout).conversationId;
+    writeFileSync(
+      instance.agentapiBin,
+      `#!/bin/sh
+echo '{}'
+echo '{"error":"not_found"}' >&2
+exit 1
+`,
+    );
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", id, "second"], ctx)).toBe(1);
+    expect(stderrText(ctx)).toContain("not_found");
+    const check = context(false, instance.env);
+    expect(await runCli(["get", id], check)).toBe(0);
+    expect(stdoutJson(check)).toMatchObject({ watermarkStep: -1, shortId: null });
+  });
+
+  it("keeps the sidecar hint without printing private rejection details", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout).conversationId;
+    writeFileSync(
+      instance.agentapiBin,
+      `#!/bin/sh\necho '{"error":"sidecar required: private detail"}' >&2\nexit 1\n`,
+    );
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", "--as-user", id, "second"], ctx)).toBe(1);
+    expect(stderrText(ctx)).toContain("Omit --as-user");
+    expect(stderrText(ctx)).not.toContain("private detail");
+  });
+
+  it("rolls back a regular send rejected in a zero-exit JSON response", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout).conversationId;
+    writeFileSync(instance.agentapiBin, '#!/bin/sh\necho \'{"error":"rejected"}\'\n');
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", id, "second"], ctx)).toBe(1);
+    expect(stderrText(ctx)).toContain("rejected");
+    const check = context(false, instance.env);
+    expect(await runCli(["get", id], check)).toBe(0);
+    expect(stdoutJson(check)).toMatchObject({ watermarkStep: -1, shortId: null });
+  });
+
+  for (const command of ["send", "reuse"]) {
+    it(`keeps the receipt step across a ${command} timeout and a separate wait`, async () => {
+      const { instance } = await prepared();
+      const ctx = () => context(false, instance.env);
+      const first = ctx();
+      expect(await runCli(["run", "--json", "--name", "worker", "--bg", "old"], first)).toBe(0);
+      const id = stdoutJson<{ conversationId: string }>(first).conversationId;
+      const spy = spyOn(AgentApiClient.prototype, "sendMessage").mockImplementationOnce(
+        async () => {
+          // An older turn reaches the log before the acknowledged input.
+          runAgentapi(instance, ["send-message", "--", id, "unrelated"]);
+          return { conversationId: id, stepIndex: 6 };
+        },
+      );
+      try {
+        const sent = ctx();
+        const args = command === "send" ? ["send", "--wait"] : ["run", "--reuse", "--name"];
+        expect(await runCli([...args, "worker", "--json", "--timeout", "1", "new"], sent)).toBe(
+          124,
+        );
+        expect(stdoutJson(sent)).toMatchObject({ watermarkStep: 6, reason: "timeout" });
+        const before = ctx();
+        expect(await runCli(["get", id], before)).toBe(0);
+        expect(stdoutJson(before)).toMatchObject({ status: "working", watermarkStep: 6 });
+        runAgentapi(instance, ["send-message", "--", id, "new"]);
+        const done = ctx();
+        expect(await runCli(["wait", id, "--timeout", "1"], done)).toBe(0);
+        expect(stdoutJson(done)).toMatchObject({ latestReplyPreview: "Mock reply for: new" });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  }
+
+  it("retains the summary step count when a dispatch races a partial transcript", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout).conversationId;
+    const path = join(instance.brainDir, id, ".system_generated", "logs", "transcript.jsonl");
+    writeFileSync(path, "");
+    writeFileSync(instance.agentapiBin, `#!/bin/sh\necho '{"recipientId":"${id}"}'\n`);
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", id, "second"], ctx)).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ watermarkStep: 3 });
+  });
+
+  it("treats a contradictory receipt as uncertain and never retries a send", async () => {
+    const { instance } = await prepared();
+    const id = JSON.parse(runAgentapi(instance, ["new-conversation", "old"]).stdout).conversationId;
+    writeFileSync(
+      instance.agentapiBin,
+      `#!/bin/sh\necho '{"response":{"sendMessage":{"recipientId":"${id}"}},"error":"conflict"}'\n`,
+    );
+    const ctx = context(false, instance.env);
+    expect(await runCli(["send", id, "new"], ctx)).toBe(1);
+    expect(stderrText(ctx)).toContain("unconfirmed");
+    const get = context(false, instance.env);
+    expect(await runCli(["get", id], get)).toBe(0);
+    expect(stdoutJson(get)).toMatchObject({ watermarkStep: 3, status: "working" });
+  });
+
   it("rolls back the watermark when delivery fails", async () => {
     const { instance } = await prepared();
     const runCtx = context(false, instance.env);
@@ -843,6 +969,163 @@ describe("run command", () => {
     expect(text).toContain("sync-run");
     expect(text).toContain("done");
   });
+
+  for (const userInput of [false, true]) {
+    it(`checks the input across waits without a step receipt (USER_INPUT: ${userInput})`, async () => {
+      const { instance } = await prepared();
+      const id = JSON.parse(
+        runAgentapi(instance, ["new-conversation", "old"]).stdout,
+      ).conversationId;
+      const env = instance.env;
+      const logs = join(instance.brainDir, id, ".system_generated", "logs");
+      const steps = readTranscript(instance, id);
+      const write = () =>
+        writeFileSync(
+          join(logs, "transcript.jsonl"),
+          steps.map((s) => JSON.stringify(s)).join("\n") + "\n",
+        );
+      const reply = { type: "PLANNER_RESPONSE", status: "DONE", content: "unrelated reply" };
+      const input = "task";
+      const system = (text: string, priority = "HIGH") => ({
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM",
+        content: `App context\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=${new Date().toISOString().split(".")[0]}Z sender=system priority=MESSAGE_PRIORITY_${priority} content=${text}\n</SYSTEM_MESSAGE>`,
+      });
+      const inbound = (text: string) =>
+        userInput
+          ? {
+              type: "USER_INPUT",
+              source: "USER_EXPLICIT",
+              created_at: new Date().toISOString(),
+              content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<context/>`,
+            }
+          : system(text);
+      writeFileSync(instance.agentapiBin, `#!/bin/sh\necho '{"recipientId":"${id}"}'\n`);
+      const send = context(false, env);
+      expect(await runCli(["send", "--raw", id, "task"], send)).toBe(0);
+      const get = async () => {
+        const ctx = context(false, env);
+        expect(await runCli(["get", id], ctx)).toBe(0);
+        return stdoutJson<{ status: string }>(ctx).status;
+      };
+      steps.push(
+        { ...inbound(input), step_index: 3, created_at: "2000-01-01T00:00:00Z" },
+        { ...reply, step_index: 4 },
+      );
+      write();
+      expect(await get()).toBe("working");
+      steps[3] = { ...inbound(input), step_index: 3, created_at: "bad timestamp" };
+      write();
+      expect(await get()).toBe("working");
+      steps.push({ ...inbound(input + " extra"), step_index: 5 }, { ...reply, step_index: 6 });
+      write();
+      const retry = context(false, env);
+      expect(await runCli(["wait", id, "--timeout", "1"], retry)).toBe(124);
+      expect(stdoutJson(retry)).toMatchObject({ reason: "timeout", latestReplyPreview: "" });
+      steps.push(
+        { ...inbound(input), step_index: 7 },
+        { ...inbound("other"), step_index: 8 },
+        { ...reply, step_index: 9 },
+      );
+      write();
+      expect(await get()).toBe("working");
+      steps[8] = { ...system("[Notice] background update", "LOW"), step_index: 8 };
+      if (userInput) {
+        const complete = steps[7]!;
+        steps[7] = { ...inbound("truncated"), step_index: 7, truncated_fields: ["content"] };
+        write();
+        expect(await get()).toBe("working");
+        writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify(complete) + "\n");
+      }
+      // A higher step can still contain a reply from before this input.
+      steps[9] = { ...reply, step_index: 9, created_at: "2000-01-01T00:00:00Z" };
+      write();
+      expect(await get()).toBe("working");
+      const stale = context(false, env);
+      expect(await runCli(["wait", id, "--timeout", "1"], stale)).toBe(124);
+      expect(stdoutJson(stale)).toMatchObject({ reason: "timeout", latestReplyPreview: "" });
+      steps.push({
+        ...reply,
+        step_index: 10,
+        content: "correct reply",
+        created_at: new Date().toISOString(),
+      });
+      write();
+      const done = context(false, env);
+      expect(await runCli(["wait", id, "--timeout", "1"], done)).toBe(0);
+      expect(stdoutJson(done)).toMatchObject({
+        reason: "done",
+        latestReplyPreview: "correct reply",
+      });
+      const store = StateStore.open(join(instance.agCliHome, "state.db"));
+      expect(store?.findByConversationId(id)?.pendingInput).toBeUndefined();
+      store?.close();
+    });
+  }
+
+  for (const variant of ["USER_INPUT", "SYSTEM_MESSAGE", "truncated"]) {
+    const type = variant === "truncated" ? "SYSTEM_MESSAGE" : variant;
+    for (const stale of [true, false]) {
+      it(`checks the text preview when a tool finishes after a notice (${variant}, stale: ${stale})`, async () => {
+        const { instance } = await prepared();
+        const id = JSON.parse(
+          runAgentapi(instance, ["new-conversation", "old"]).stdout,
+        ).conversationId;
+        const steps = readTranscript(instance, id);
+        writeFileSync(instance.agentapiBin, `#!/bin/sh\necho '{"recipientId":"${id}"}'\n`);
+        const ctx = () => context(false, instance.env);
+        expect(await runCli(["send", "--raw", id, "task"], ctx())).toBe(0);
+        const time = new Date().toISOString();
+        const planner = { type: "PLANNER_RESPONSE", status: "DONE", created_at: time };
+        steps.push(
+          type === "USER_INPUT"
+            ? { step_index: 3, type, content: "task", created_at: time }
+            : {
+                step_index: 3,
+                type,
+                content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${time} sender=system priority=MESSAGE_PRIORITY_HIGH content=task\n</SYSTEM_MESSAGE>`,
+              },
+          {
+            ...planner,
+            step_index: 4,
+            content: "answer",
+            created_at: stale ? "2000-01-01T00:00:00Z" : time,
+          },
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${time} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] update\n</SYSTEM_MESSAGE>`,
+          },
+          { ...planner, step_index: 6, tool_calls: [{ name: "finish" }] },
+          { step_index: 7, type: "GENERIC", status: "DONE" },
+        );
+        const logs = join(instance.brainDir, id, ".system_generated", "logs");
+        if (variant === "truncated") {
+          writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify(steps[3]) + "\n");
+          steps[3] = { step_index: 3, type, content: "...", truncated_fields: ["content"] };
+        }
+        writeFileSync(
+          join(logs, "transcript.jsonl"),
+          steps.map((s) => JSON.stringify(s)).join("\n") + "\n",
+        );
+        // The second wait no longer has the pending input in the database.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const done = ctx();
+          expect(await runCli(["wait", id, "--timeout", "1"], done)).toBe(0);
+          expect(stdoutJson(done)).toMatchObject({
+            reason: "done",
+            latestReplyPreview: stale ? "" : "answer",
+          });
+        }
+        if (variant === "truncated" && stale) {
+          rmSync(join(logs, "transcript_full.jsonl"));
+          const retry = ctx();
+          expect(await runCli(["wait", id, "--timeout", "1"], retry)).toBe(0);
+          expect(stdoutJson(retry)).toMatchObject({ latestReplyPreview: "" });
+        }
+      });
+    }
+  }
 
   it("returns exit 124 when the synchronous wait times out", async () => {
     const { instance } = await prepared();

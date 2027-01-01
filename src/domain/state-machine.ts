@@ -161,7 +161,7 @@ function inboundAtOrAfter(
   return found;
 }
 
-function stableReplyAfter(
+export function stableReplyAfter(
   steps: TranscriptStep[],
   inbound: TranscriptStep,
 ): TranscriptStep | undefined {

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { assertUuid } from "../domain/validation";
-import { AgCliError } from "../types/protocol";
+import { AgCliError, UnconfirmedDeliveryError } from "../types/protocol";
 import { type DaemonCandidate, discoverDaemon, type HealthProbe } from "./daemon-discovery";
 
 const execFileAsync = promisify(execFile);
@@ -192,10 +192,13 @@ export class AgentApiClient {
       args.push("--title", options.title);
     }
     args.push("--", conversationId, message);
-    const payload = await this.runAgentapi(args, options.projectId);
-    const body = unwrapAgentapiResponse(payload, "sendMessage");
-    const stepIndex = body.stepIndex;
-    return { conversationId, ...(typeof stepIndex === "number" ? { stepIndex } : {}) };
+    return sendWithReceipt(
+      this.agentapiBin,
+      args,
+      this.childEnv(options.projectId),
+      conversationId,
+      options.asUser,
+    );
   }
 
   async getConversationMetadata(conversationId: string): Promise<Record<string, unknown>> {
@@ -516,6 +519,70 @@ function compareStrings(a: string, b: string): number {
 
 function formatProjectCandidates(projects: ProjectSummary[]): string {
   return projects.map((project) => `${project.name || "(unnamed)"} (${project.id})`).join(", ");
+}
+
+async function sendWithReceipt(
+  bin: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  conversationId: string,
+  asUser?: boolean,
+) {
+  // A failed exit can follow a successful send. Only an explicit rejection permits rollback.
+  let payload: Record<string, unknown>;
+  let failed = false;
+  try {
+    const { stdout } = await execFileAsync(bin, args, { env, timeout: 15_000 });
+    payload = parseReceipt(stdout);
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    if (failure.code && ["ENOENT", "EACCES", "ENOEXEC", "ENOTDIR", "E2BIG"].includes(failure.code))
+      throw new AgCliError("runtime_error", "Could not start agentapi");
+    if (!failure.stdout && !failure.stderr) throw new UnconfirmedDeliveryError();
+    failed = true;
+    payload = failure.stdout?.trim() ? parseReceipt(failure.stdout) : {};
+    if (!Object.keys(payload).length) payload = parseReceipt(failure.stderr ?? "");
+  }
+
+  const body = unwrapAgentapiResponse(payload, "sendMessage");
+  const { recipientId, stepIndex } = body;
+  const error = payload.error || body.error;
+  if (error) {
+    // A failure can echo the requested conversation ID. A receipt alongside an error is ambiguous.
+    if (
+      recipientId !== undefined ||
+      stepIndex !== undefined ||
+      payload.ok === true ||
+      body.ok === true ||
+      (body.conversationId !== undefined && (!failed || body !== payload))
+    )
+      throw new UnconfirmedDeliveryError();
+    if (asUser && typeof error === "string" && /sidecar/i.test(error))
+      throw new AgCliError("runtime_error", "agentapi rejected the sidecar request");
+    const detail = !asUser && typeof error === "string" ? ": " + error : "";
+    throw new AgCliError("runtime_error", "agentapi rejected the message" + detail);
+  }
+  if (failed || payload.ok === false || body.ok === false) throw new UnconfirmedDeliveryError();
+
+  const ids = [recipientId, body.conversationId].filter((id) => id !== undefined);
+  const matches = ids.every(
+    (id) => typeof id === "string" && id.toLowerCase() === conversationId.toLowerCase(),
+  );
+  const legacyAck =
+    body.ok === true ||
+    (typeof stepIndex === "number" && Number.isSafeInteger(stepIndex) && stepIndex >= 0);
+  if (!matches || (!ids.length && !legacyAck)) throw new UnconfirmedDeliveryError();
+  return { conversationId, ...(typeof stepIndex === "number" ? { stepIndex } : {}) };
+}
+
+function parseReceipt(text: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {
+    // Missing and malformed receipts both leave delivery unconfirmed.
+  }
+  throw new UnconfirmedDeliveryError();
 }
 
 function unwrapAgentapiResponse(
