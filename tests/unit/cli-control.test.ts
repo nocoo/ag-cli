@@ -1063,9 +1063,10 @@ exit 1
     });
   }
 
-  for (const type of ["USER_INPUT", "SYSTEM_MESSAGE"]) {
+  for (const variant of ["USER_INPUT", "SYSTEM_MESSAGE", "truncated"]) {
+    const type = variant === "truncated" ? "SYSTEM_MESSAGE" : variant;
     for (const stale of [true, false]) {
-      it(`checks the text preview when a tool finishes after a notice (${type}, stale: ${stale})`, async () => {
+      it(`checks the text preview when a tool finishes after a notice (${variant}, stale: ${stale})`, async () => {
         const { instance } = await prepared();
         const id = JSON.parse(
           runAgentapi(instance, ["new-conversation", "old"]).stdout,
@@ -1098,8 +1099,15 @@ exit 1
           { ...planner, step_index: 6, tool_calls: [{ name: "finish" }] },
           { step_index: 7, type: "GENERIC", status: "DONE" },
         );
-        const path = join(instance.brainDir, id, ".system_generated", "logs", "transcript.jsonl");
-        writeFileSync(path, steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+        const logs = join(instance.brainDir, id, ".system_generated", "logs");
+        if (variant === "truncated") {
+          writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify(steps[3]) + "\n");
+          steps[3] = { step_index: 3, type, content: "...", truncated_fields: ["content"] };
+        }
+        writeFileSync(
+          join(logs, "transcript.jsonl"),
+          steps.map((s) => JSON.stringify(s)).join("\n") + "\n",
+        );
         // The second wait no longer has the pending input in the database.
         for (let attempt = 0; attempt < 2; attempt++) {
           const done = ctx();
@@ -1108,6 +1116,12 @@ exit 1
             reason: "done",
             latestReplyPreview: stale ? "" : "answer",
           });
+        }
+        if (variant === "truncated" && stale) {
+          rmSync(join(logs, "transcript_full.jsonl"));
+          const retry = ctx();
+          expect(await runCli(["wait", id, "--timeout", "1"], retry)).toBe(0);
+          expect(stdoutJson(retry)).toMatchObject({ latestReplyPreview: "" });
         }
       });
     }

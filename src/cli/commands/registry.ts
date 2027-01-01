@@ -263,10 +263,25 @@ export function predatesInput(reply: TranscriptStep | undefined, inputTime: numb
 const SYSTEM_HEADER =
   /^<SYSTEM_MESSAGE>\n\[Message\] timestamp=(\S+) sender=\S+ priority=(\S+) content=/m;
 
-export function readInputTime(step: TranscriptStep | undefined): number {
-  const timestamp =
-    step?.created_at ??
-    (step?.type === "SYSTEM_MESSAGE" ? SYSTEM_HEADER.exec(step.content ?? "")?.[1] : undefined);
+function inputContent(step: TranscriptStep, dir: string, id: string) {
+  if (!step.truncated_fields?.includes("content")) return step.content;
+  return loadFullTranscriptSteps(dir, id).find(
+    (s) => s.step_index === step.step_index && s.type === step.type,
+  )?.content;
+}
+
+export function readInputTime(
+  step: TranscriptStep | undefined,
+  observation: ConversationObservation,
+): number {
+  let timestamp = step?.created_at;
+  if (timestamp == null && step?.type === "SYSTEM_MESSAGE") {
+    timestamp = SYSTEM_HEADER.exec(step.content ?? "")?.[1];
+    if (!timestamp && step.truncated_fields?.includes("content")) {
+      const text = inputContent(step, observation.dataDir, observation.conversationId);
+      timestamp = SYSTEM_HEADER.exec(text ?? "")?.[1];
+    }
+  }
   return Date.parse(timestamp ?? "");
 }
 
@@ -282,12 +297,7 @@ function matchingInput(
   for (let i = turns.length - 1; i >= 0; i--) {
     const step = turns[i]?.steps[0];
     if (!step || step.step_index < watermark) return;
-    let text = step.content;
-    if (step.truncated_fields?.includes("content")) {
-      text = loadFullTranscriptSteps(dir, id).find(
-        (s) => s.step_index === step.step_index && s.type === step.type,
-      )?.content;
-    }
+    let text = inputContent(step, dir, id);
     if (typeof text !== "string") return;
     let timestamp = step.created_at;
     if (step.type === "SYSTEM_MESSAGE") {

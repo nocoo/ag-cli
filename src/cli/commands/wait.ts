@@ -138,8 +138,15 @@ function replyPreview(observation: ReturnType<typeof observeConversation>): stri
   if (watermarkStep >= 0) {
     const input = observation.turns.find((turn) => turn.inboundStepIndex === watermarkStep)
       ?.steps[0];
-    const time = matchedInputTime ?? readInputTime(input);
-    if (reply.step_index <= watermarkStep || predatesInput(reply, time)) return "";
+    if (reply.step_index <= watermarkStep) return "";
+    const time = matchedInputTime ?? readInputTime(input, observation);
+    if (
+      !Number.isFinite(time) &&
+      input?.type === "SYSTEM_MESSAGE" &&
+      input.truncated_fields?.includes("content")
+    )
+      return "";
+    if (predatesInput(reply, time)) return "";
   }
   return reply.content ?? "";
 }
