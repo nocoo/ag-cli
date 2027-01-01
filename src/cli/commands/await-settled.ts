@@ -1,6 +1,6 @@
 import type { ResolvedPaths } from "../../infra/paths";
 import type { StateStore } from "../../infra/state-store";
-import type { SummariesReader } from "../../infra/summaries-reader";
+import type { ConversationSummaryRow, SummariesReader } from "../../infra/summaries-reader";
 import { TranscriptWatcher } from "../../infra/transcript-watcher";
 import type { ConversationStatus } from "../../types/protocol";
 import { countCompletedTurns, observeConversation } from "./registry";
@@ -12,6 +12,24 @@ export interface SettleOutcome {
 }
 
 const SETTLED = new Set<ConversationStatus>(["done", "blocked", "error"]);
+
+export function createWaitWatcher(
+  paths: ResolvedPaths,
+  conversationId: string,
+  summary: ConversationSummaryRow | undefined,
+  onChange: () => void,
+): TranscriptWatcher {
+  return new TranscriptWatcher({
+    antigravityDir: paths.antigravityDir,
+    conversationId,
+    summary,
+    summariesDbPath: paths.summariesDbPath,
+    stateDbPath: paths.stateDbPath,
+    debounceMs: 20,
+    fallbackMs: 500,
+    onChange,
+  });
+}
 
 export async function awaitSettledStatus(options: {
   paths: ResolvedPaths;
@@ -25,17 +43,12 @@ export async function awaitSettledStatus(options: {
   return new Promise<SettleOutcome>((resolve, reject) => {
     let stopped = false;
     let settled = false;
-    const watcher = new TranscriptWatcher({
-      antigravityDir: options.paths.antigravityDir,
-      conversationId: options.conversationId,
-      summariesDbPath: options.paths.summariesDbPath,
-      stateDbPath: options.paths.stateDbPath,
-      debounceMs: 20,
-      fallbackMs: 500,
-      onChange: () => {
-        guarded(tick);
-      },
-    });
+    const watcher = createWaitWatcher(
+      options.paths,
+      options.conversationId,
+      options.reader?.getConversation(options.conversationId),
+      () => guarded(tick),
+    );
 
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 

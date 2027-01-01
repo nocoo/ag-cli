@@ -14,17 +14,27 @@ import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 
 import { parseTranscriptText, type TranscriptStep } from "../domain/transcript-parser";
+import { type ConversationSummaryRow, resolveConversationDataDir } from "./summaries-reader";
 
 export type WatchChangeSource = "transcript" | "summaries" | "state";
 
 export interface TranscriptWatcherOptions {
   antigravityDir: string;
+  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir">;
   conversationId: string;
   summariesDbPath?: string;
   stateDbPath?: string;
   debounceMs?: number;
   fallbackMs?: number;
   onChange: (source: WatchChangeSource) => void;
+}
+
+interface TranscriptPaths {
+  brain: string;
+  conversation: string;
+  logs: string;
+  transcript: string;
+  full: string;
 }
 
 interface FileCursor {
@@ -45,8 +55,8 @@ export class TranscriptWatcher {
   private readonly conversationId: string;
   private readonly debounceMs: number;
   private readonly fallbackMs: number;
-  private readonly transcriptPath: string;
-  private readonly fullPath: string;
+  private readonly summary: TranscriptWatcherOptions["summary"];
+  private resolvedPaths?: TranscriptPaths;
   private readonly summariesDbPath: string | undefined;
   private readonly stateDbPath: string | undefined;
   private readonly onChange: (source: WatchChangeSource) => void;
@@ -75,15 +85,29 @@ export class TranscriptWatcher {
     this.summariesDbPath = options.summariesDbPath;
     this.stateDbPath = options.stateDbPath;
     this.onChange = options.onChange;
-    const logsDir = join(
-      options.antigravityDir,
-      "brain",
-      options.conversationId,
-      ".system_generated",
-      "logs",
-    );
-    this.transcriptPath = join(logsDir, "transcript.jsonl");
-    this.fullPath = join(logsDir, "transcript_full.jsonl");
+    this.summary = options.summary;
+  }
+
+  private get paths(): TranscriptPaths {
+    if (this.resolvedPaths) {
+      return this.resolvedPaths;
+    }
+    const dir = resolveConversationDataDir(this.antigravityDir, this.conversationId, this.summary);
+    const brain = join(dir, "brain");
+    const conversation = join(brain, this.conversationId);
+    const logs = join(conversation, ".system_generated", "logs");
+    const paths = {
+      brain,
+      conversation,
+      logs,
+      transcript: join(logs, "transcript.jsonl"),
+      full: join(logs, "transcript_full.jsonl"),
+    };
+    // A summary can arrive before either surface creates the conversation directory.
+    if (!this.summary || existsSync(conversation)) {
+      this.resolvedPaths = paths;
+    }
+    return paths;
   }
 
   private static emptyCursor(): FileCursor {
@@ -109,11 +133,10 @@ export class TranscriptWatcher {
     if (this.closed) {
       return;
     }
-    this.attachWatchDir(
-      join(this.antigravityDir, "brain", this.conversationId, ".system_generated", "logs"),
-    );
-    this.attachWatchDir(join(this.antigravityDir, "brain", this.conversationId));
-    this.attachWatchDir(join(this.antigravityDir, "brain"));
+    const paths = this.paths;
+    this.attachWatchDir(paths.logs);
+    this.attachWatchDir(paths.conversation);
+    this.attachWatchDir(paths.brain);
     if (this.summariesDbPath !== undefined) {
       this.attachWatchDir(dirname(this.summariesDbPath));
       this.primeSummariesBaseline();
@@ -145,10 +168,11 @@ export class TranscriptWatcher {
   }
 
   private primeTranscriptBaseline(): void {
-    if (!existsSync(this.transcriptPath)) {
+    const path = this.paths.transcript;
+    if (!existsSync(path)) {
       return;
     }
-    const stats = statSync(this.transcriptPath);
+    const stats = statSync(path);
     this.lastTranscriptStat = { size: stats.size, mtimeMs: stats.mtimeMs };
   }
 
@@ -250,8 +274,9 @@ export class TranscriptWatcher {
       return;
     }
     let transcriptChanged = false;
-    if (existsSync(this.transcriptPath)) {
-      const stats = statSync(this.transcriptPath);
+    const path = this.paths.transcript;
+    if (existsSync(path)) {
+      const stats = statSync(path);
       if (
         stats.size !== this.lastTranscriptStat.size ||
         stats.mtimeMs !== this.lastTranscriptStat.mtimeMs
@@ -305,13 +330,7 @@ export class TranscriptWatcher {
     if (this.closed) {
       return;
     }
-    const logsDir = join(
-      this.antigravityDir,
-      "brain",
-      this.conversationId,
-      ".system_generated",
-      "logs",
-    );
+    const logsDir = this.paths.logs;
     if (!this.watchedDirs.has(logsDir) && existsSync(logsDir)) {
       this.attachWatchDir(logsDir);
       this.onChange("transcript");
@@ -320,7 +339,7 @@ export class TranscriptWatcher {
 
   readNewSteps(): TranscriptStep[] {
     const steps = this.readIncremental(
-      this.transcriptPath,
+      this.paths.transcript,
       this.transcript,
       (cursor) => {
         this.transcript = cursor;
@@ -337,7 +356,7 @@ export class TranscriptWatcher {
 
   readNewFullSteps(): TranscriptStep[] {
     return this.readIncremental(
-      this.fullPath,
+      this.paths.full,
       this.full,
       (cursor) => {
         this.full = cursor;

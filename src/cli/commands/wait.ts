@@ -7,18 +7,13 @@ import {
   openSummariesReader,
   type SummariesReader,
 } from "../../infra/summaries-reader";
-import { TranscriptWatcher } from "../../infra/transcript-watcher";
+import type { TranscriptWatcher } from "../../infra/transcript-watcher";
 import type { ConversationStatus } from "../../types/protocol";
 import { AgCliError } from "../../types/protocol";
 import { emitJson, emitText, resolveMode, type StreamLike } from "../format";
 import { parseCommandFlags } from "../index";
-import { awaitSettledStatus } from "./await-settled";
-import {
-  buildTargetRegistry,
-  currentCallerId,
-  loadTranscriptSteps,
-  observeConversation,
-} from "./registry";
+import { awaitSettledStatus, createWaitWatcher } from "./await-settled";
+import { buildTargetRegistry, currentCallerId, observeConversation } from "./registry";
 
 const SETTLED = new Set<ConversationStatus>(["done", "blocked", "error"]);
 const CHILDREN_MODES = new Set(["any", "all"]);
@@ -254,29 +249,32 @@ async function waitForChildren(options: {
   };
 
   let tick: () => void = () => {};
-  let callerBaseline = -1;
-  let children: ChildCandidate[] = [];
+  const watch = (
+    conversationId: string,
+    summary: ConversationSummaryRow | undefined,
+  ): TranscriptWatcher => {
+    const watcher = createWaitWatcher(options.paths, conversationId, summary, () => guarded(tick));
+    watchers.set(conversationId, watcher);
+    // Freeze the caller baseline before startup. The first tick picks up intervening writes.
+    watcher.readNewSteps();
+    watcher.start();
+    return watcher;
+  };
+
+  let caller: TranscriptWatcher;
+  let callerBaseline: number;
+  let children: ChildCandidate[];
   try {
-    callerBaseline = maxStepIndex(
-      loadTranscriptSteps(options.paths.antigravityDir, options.ownerId),
-    );
+    const owner = options.reader?.getConversation(options.ownerId);
+    caller = watch(options.ownerId, owner);
+    const steps = caller.currentSteps();
+    callerBaseline = steps.length > 0 ? maxStepIndex(steps) : (owner?.step_count ?? 0) - 1;
     children = findChildren(options.reader, options.store, options.ownerId);
-    const trackedIds = [options.ownerId, ...children.map((child) => child.conversationId)];
-    for (const conversationId of trackedIds) {
-      const watcher = new TranscriptWatcher({
-        antigravityDir: options.paths.antigravityDir,
-        conversationId,
-        summariesDbPath: options.paths.summariesDbPath,
-        stateDbPath: options.paths.stateDbPath,
-        debounceMs: 20,
-        fallbackMs: 500,
-        onChange: () => {
-          guarded(tick);
-        },
-      });
-      watchers.set(conversationId, watcher);
-      watcher.start();
-      watcher.readNewSteps();
+    for (const child of children) {
+      watch(
+        child.conversationId,
+        child.summary ?? options.reader?.getConversation(child.conversationId),
+      );
     }
   } catch (error) {
     fail(error);
@@ -363,7 +361,7 @@ async function waitForChildren(options: {
           return { done: true, reason: "settled", childId: child.conversationId };
         }
       }
-      const callerSteps = (watchers.get(options.ownerId) as TranscriptWatcher).currentSteps();
+      const callerSteps = caller.currentSteps();
       const newInbound = callerSteps.some(
         (step) =>
           step.step_index > callerBaseline &&
