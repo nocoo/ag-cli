@@ -114,7 +114,7 @@ export async function runRunCommand(
 
   const paths = resolvePaths(context.env);
   const store = StateStore.open(paths.stateDbPath, { create: true });
-  const reader = openSummariesReader(paths.summariesDbPath);
+  const reader = openSummariesReader(paths.summariesDbPath, { waitForTable: true });
   const reservationToken = randomUUID();
   let reservationHeld = false;
   try {
