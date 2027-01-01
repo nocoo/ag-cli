@@ -19,6 +19,7 @@ export async function awaitSettledStatus(options: {
   store: StateStore | null;
   conversationId: string;
   timeoutSec: number;
+  expectedInput?: import("../../infra/state-store").PendingInput;
 }): Promise<SettleOutcome> {
   const start = Date.now();
 
@@ -46,6 +47,7 @@ export async function awaitSettledStatus(options: {
         options.conversationId,
         options.store,
         watcher.currentSteps(),
+        options.expectedInput,
       );
 
     const status = (): ConversationStatus => {

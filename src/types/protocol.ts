@@ -47,3 +47,10 @@ export class AgCliError extends Error {
     this.exitCode = ERROR_KIND_EXIT_CODES[kind];
   }
 }
+
+/** The request may have reached the conversation. Preserve its wait watermark. */
+export class UnconfirmedDeliveryError extends AgCliError {
+  constructor() {
+    super("runtime_error", "Message delivery unconfirmed. Check the conversation before retrying.");
+  }
+}

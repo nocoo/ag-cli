@@ -1,11 +1,17 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { deriveConversationStatus, type StateFacts } from "../../domain/state-machine";
+import {
+  deriveConversationStatus,
+  stableReplyAfter,
+  type StateFacts,
+} from "../../domain/state-machine";
 import type { ManagedConversation, TargetRegistry } from "../../domain/target-resolver";
 import {
   aggregateTelemetry,
   latestModel,
+  maxStepIndex,
   parseTranscriptText,
   segmentTurns,
   type TranscriptStep,
@@ -13,7 +19,7 @@ import {
   type TranscriptTurn,
 } from "../../domain/transcript-parser";
 import { resolveCallerId, type ResolvedPaths } from "../../infra/paths";
-import type { StateStore } from "../../infra/state-store";
+import type { PendingInput, StateStore } from "../../infra/state-store";
 import {
   type BrainArtifact,
   type ConversationSummaryRow,
@@ -22,6 +28,7 @@ import {
   resolveConversationDataDir,
   type SummariesReader,
 } from "../../infra/summaries-reader";
+import { UnconfirmedDeliveryError } from "../../types/protocol";
 
 const INBOUND_TYPES = new Set(["USER_INPUT", "SYSTEM_MESSAGE"]);
 
@@ -38,6 +45,8 @@ export interface ConversationObservation {
   artifacts: BrainArtifact[];
   status: ReturnType<typeof deriveConversationStatus>;
   watermarkStep: number;
+  unconfirmed: boolean;
+  matchedInputTime?: number;
 }
 
 export function collectBrainIds(brainDir: string): string[] {
@@ -155,6 +164,7 @@ export function observeConversation(
   conversationId: string,
   store: StateStore | null = null,
   stepsArg?: TranscriptStep[],
+  expectedInput?: PendingInput,
 ): ConversationObservation {
   const summary = reader?.getConversation(conversationId);
   const dataDir = resolveConversationDataDir(paths.antigravityDir, conversationId, summary);
@@ -177,12 +187,39 @@ export function observeConversation(
     steps,
     awaitingArtifactFeedback: currentTurnAwaitingArtifactFeedback(steps),
   };
-  const status = deriveConversationStatus(facts);
+  let status = deriveConversationStatus(facts);
+  const pending = expectedInput ?? managed?.pendingInput;
+  // An immediate wait still needs a sampled baseline. A later wait can check a dated input.
+  const ready =
+    status !== "working" &&
+    status !== "idle" &&
+    !summary?.killed &&
+    !managed?.terminated &&
+    (steps.at(-1)?.step_index ?? -1) >= (summary?.step_count ?? 0) - 1;
+  const match =
+    pending && expectedInput?.dir !== null && ready
+      ? matchingInput(pending, turns, watermarkStep, dataDir, conversationId)
+      : undefined;
+  const turn = turns.at(-1)?.steps;
+  const final =
+    match && status === "done" && turn?.[0] ? stableReplyAfter(turn, turn[0]) : undefined;
+  const unconfirmed = !!pending && (!match || predatesInput(final, match.time));
+  if (
+    !summary?.killed &&
+    !managed?.terminated &&
+    (unconfirmed || (steps.at(-1)?.step_index ?? -1) < watermarkStep)
+  ) {
+    status = "working";
+  }
   const completedTurns = countCompletedTurns(turns);
-  if (store !== null && managed !== undefined && completedTurns > managed.lastTurn) {
+  if (store && managed) {
     try {
-      store.setLastTurn(conversationId, completedTurns);
-      managed.lastTurn = completedTurns;
+      if (pending && match && !unconfirmed)
+        store.confirmInput(conversationId, pending, match.index);
+      if (completedTurns > managed.lastTurn) {
+        store.setLastTurn(conversationId, completedTurns);
+        managed.lastTurn = completedTurns;
+      }
     } catch {
       // best-effort bookkeeping: observation must never fail on a locked db
     }
@@ -200,9 +237,107 @@ export function observeConversation(
     artifacts: listBrainArtifacts(join(dataDir, "brain"), conversationId),
     status,
     watermarkStep,
+    unconfirmed,
+    matchedInputTime: match?.time,
   };
 }
 
 export function currentCallerId(env: Record<string, string | undefined>): string | undefined {
   return resolveCallerId(env);
+}
+
+function digest(text: string) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+// A whole-second timestamp cannot establish order within that second.
+function atLogPrecision(time: number, timestamp: string): number {
+  return timestamp.includes(".") ? time : Math.floor(time / 1000) * 1000;
+}
+
+export function predatesInput(reply: TranscriptStep | undefined, inputTime: number): boolean {
+  const time = reply?.created_at;
+  return typeof time === "string" && Date.parse(time) < atLogPrecision(inputTime, time);
+}
+
+const SYSTEM_HEADER =
+  /^<SYSTEM_MESSAGE>\n\[Message\] timestamp=(\S+) sender=\S+ priority=(\S+) content=/m;
+
+export function readInputTime(step: TranscriptStep | undefined): number {
+  const timestamp =
+    step?.created_at ??
+    (step?.type === "SYSTEM_MESSAGE" ? SYSTEM_HEADER.exec(step.content ?? "")?.[1] : undefined);
+  return Date.parse(timestamp ?? "");
+}
+
+// Only unwrap App input records. A quoted instruction in a reply is not a receipt.
+function matchingInput(
+  pending: PendingInput,
+  turns: TranscriptTurn[],
+  watermark: number,
+  dir: string | undefined,
+  id: string,
+) {
+  if (!dir || (pending.dir && pending.dir !== dir)) return;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const step = turns[i]?.steps[0];
+    if (!step || step.step_index < watermark) return;
+    let text = step.content;
+    if (step.truncated_fields?.includes("content")) {
+      text = loadFullTranscriptSteps(dir, id).find(
+        (s) => s.step_index === step.step_index && s.type === step.type,
+      )?.content;
+    }
+    if (typeof text !== "string") return;
+    let timestamp = step.created_at;
+    if (step.type === "SYSTEM_MESSAGE") {
+      const header = SYSTEM_HEADER.exec(text);
+      if (header) {
+        const end = text.lastIndexOf("\n</SYSTEM_MESSAGE>");
+        if (end < 0) return;
+        text = text.slice(header.index + header[0].length, end);
+        if (header[2] === "MESSAGE_PRIORITY_LOW" && text.startsWith("[Notice]")) continue;
+        timestamp ??= header[1];
+      }
+    } else if (text.startsWith("<USER_REQUEST>\n")) {
+      const end = text.lastIndexOf("\n</USER_REQUEST>");
+      if (end < 0) return;
+      text = text.slice("<USER_REQUEST>\n".length, end);
+    }
+    if (typeof timestamp !== "string") return;
+    const time = Date.parse(timestamp);
+    const since = pending.dir ? atLogPrecision(pending.since, timestamp) : pending.since;
+    if (!(time >= since) || digest(text) !== pending.digest) return;
+    return { index: step.step_index, time };
+  }
+}
+
+export async function deliverMessage(
+  store: StateStore,
+  target: Pick<ConversationObservation, "conversationId" | "steps" | "summary" | "dataDir">,
+  message: string,
+  send: () => Promise<{ stepIndex?: number }>,
+) {
+  const { conversationId, steps, summary, dataDir } = target;
+  const nextStep = Math.max(maxStepIndex(steps) + 1, summary?.step_count ?? 0);
+  const ticket = store.beginDelivery(conversationId, nextStep);
+  const since = Date.now();
+  const pending = () => ({
+    seq: ticket.seq,
+    digest: digest(message),
+    since,
+    dir: summary || steps.length ? dataDir : null,
+  });
+  try {
+    const { stepIndex } = await send();
+    const confirmed = stepIndex !== undefined && Number.isSafeInteger(stepIndex) && stepIndex >= 0;
+    const expectedInput = confirmed ? undefined : pending();
+    const watermarkStep = store.commitDelivery(conversationId, ticket, expectedInput ?? stepIndex);
+    return { watermarkStep, expectedInput };
+  } catch (error) {
+    if (error instanceof UnconfirmedDeliveryError)
+      store.commitDelivery(conversationId, ticket, pending());
+    else store.rollbackDelivery(conversationId, ticket);
+    throw error;
+  }
 }

@@ -18,6 +18,8 @@ import {
   currentCallerId,
   loadTranscriptSteps,
   observeConversation,
+  predatesInput,
+  readInputTime,
 } from "./registry";
 
 const SETTLED = new Set<ConversationStatus>(["done", "blocked", "error"]);
@@ -94,7 +96,7 @@ export async function runWaitCommand(
           observation.turns.length,
           observation.telemetry.stepCount,
         ),
-        latestReplyPreview: latestReply(observation.steps)?.content ?? "",
+        latestReplyPreview: replyPreview(observation),
         children: [],
       },
       outcome.timedOut,
@@ -125,6 +127,21 @@ export interface WaitResult {
     name: string | null;
     status: string;
   }>;
+}
+
+function replyPreview(observation: ReturnType<typeof observeConversation>): string {
+  if (observation.unconfirmed) return "";
+  const reply = latestReply(observation.steps);
+  if (!reply) return "";
+  const { watermarkStep, matchedInputTime } = observation;
+  // The successful observation may already have confirmed this input in the store.
+  if (watermarkStep >= 0) {
+    const input = observation.turns.find((turn) => turn.inboundStepIndex === watermarkStep)
+      ?.steps[0];
+    const time = matchedInputTime ?? readInputTime(input);
+    if (reply.step_index <= watermarkStep || predatesInput(reply, time)) return "";
+  }
+  return reply.content ?? "";
 }
 
 function toTargetSummary(
@@ -321,8 +338,7 @@ async function waitForChildren(options: {
               turn: settled.observation.turns.length,
               stepCount: settled.observation.telemetry.stepCount,
             };
-      const preview =
-        settled === undefined ? "" : (latestReply(settled.observation.steps)?.content ?? "");
+      const preview = settled === undefined ? "" : replyPreview(settled.observation);
       return {
         reason: "timeout",
         timedOut: true,
@@ -344,8 +360,7 @@ async function waitForChildren(options: {
             turn: priority.observation.turns.length,
             stepCount: priority.observation.telemetry.stepCount,
           };
-    const preview =
-      priority === undefined ? "" : (latestReply(priority.observation.steps)?.content ?? "");
+    const preview = priority === undefined ? "" : replyPreview(priority.observation);
     return {
       reason: "timeout",
       timedOut: true,

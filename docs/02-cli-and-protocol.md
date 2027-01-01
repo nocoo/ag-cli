@@ -169,6 +169,10 @@ Usage: ag-cli send [OPTIONS] <C> <TEXT>
 - 若目标会话当前处于 `blocked` 且未传 `--force`，`ag-cli send` 拒绝投递并返回错误码 `blocked_conversation`（提示先 `ag-cli read` 查看问题或审批）。
 - 若目标会话当前处于 `working` 且未显式传 `--if working` 或 `--force`，默认仍允许排队发送（Antigravity 原生支持 queued user input），但在返回 JSON 中显式标记 `"queued": true`。
 
+发送到已有会话时，明确拒绝会恢复之前的等待起点。如果回执中断或内容矛盾，命令会报错并保留本轮等待起点。请先检查会话，确认未送达再重发。
+
+回执缺少步号时，`send --wait`、`run --reuse` 和后续 `wait` 会核对日志中的入站指令。若回复时间明确早于指令，继续等待。无法确认时，等待超时返回 124，回复预览为空。即使回执含步号，`wait` 也会隐藏时间明确早于该步指令的预览。请等待发送命令返回后再单独运行 `wait`。同一秒内重复发送相同正文可能无法区分。
+
 ---
 
 ### 3.3 `ag-cli wait` — 事件驱动等待会话完成

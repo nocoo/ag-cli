@@ -5,6 +5,13 @@ import { DatabaseSync } from "node:sqlite";
 import { assertAlias, assertUuid } from "../domain/validation";
 import { AgCliError } from "../types/protocol";
 
+export interface PendingInput {
+  seq: number;
+  digest: string;
+  since: number;
+  dir: string | null;
+}
+
 export interface ManagedRow {
   shortId: number;
   conversationId: string;
@@ -18,12 +25,14 @@ export interface ManagedRow {
   lastTurn: number;
   terminated: number;
   deliverySeq: number;
+  pendingInput?: PendingInput;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface DeliveryTicket {
   seq: number;
+  watermarkStep: number;
   previousWatermark: number;
   createdRow: boolean;
 }
@@ -50,6 +59,8 @@ const SCHEMA = `
     last_turn       INTEGER NOT NULL DEFAULT 0,
     terminated      INTEGER NOT NULL DEFAULT 0,
     delivery_seq    INTEGER NOT NULL DEFAULT 0,
+    receipt_seq     INTEGER NOT NULL DEFAULT 0,
+    pending_input   TEXT,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
   );
@@ -83,13 +94,27 @@ const SCHEMA = `
 type RawRow = Record<string, unknown>;
 
 function migrateSchema(db: DatabaseSync): void {
-  const columns = db.prepare("PRAGMA table_info(conversations)").all() as unknown as RawRow[];
-  const names = new Set(columns.map((column) => String(column.name)));
-  if (!names.has("delivery_seq")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN delivery_seq INTEGER NOT NULL DEFAULT 0;");
-  }
-  if (!names.has("last_name")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN last_name TEXT;");
+  const additions = {
+    delivery_seq: "INTEGER NOT NULL DEFAULT 0",
+    last_name: "TEXT",
+    receipt_seq: "INTEGER NOT NULL DEFAULT 0",
+    pending_input: "TEXT",
+  };
+  const missing = () => {
+    const columns = db.prepare("PRAGMA table_info(conversations)").all() as unknown as RawRow[];
+    const names = new Set(columns.map((column) => column.name));
+    return Object.entries(additions).filter(([name]) => !names.has(name));
+  };
+  if (!missing().length) return;
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    // Another process may have completed the upgrade while we waited.
+    for (const [name, type] of missing())
+      db.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type};`);
+    db.exec("COMMIT;");
+  } catch (error) {
+    db.exec("ROLLBACK;");
+    throw error;
   }
 }
 
@@ -108,6 +133,7 @@ function toRow(raw: RawRow): ManagedRow {
     lastTurn: Number(raw.last_turn),
     terminated: Number(raw.terminated),
     deliverySeq: Number(raw.delivery_seq),
+    pendingInput: typeof raw.pending_input === "string" ? JSON.parse(raw.pending_input) : undefined,
     createdAt: String(raw.created_at),
     updatedAt: String(raw.updated_at),
   };
@@ -126,9 +152,9 @@ export class StateStore {
       mkdirSync(dirname(path), { recursive: true });
     }
     const db = new DatabaseSync(path);
+    db.exec("PRAGMA busy_timeout = 3000;");
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA foreign_keys = ON;");
-    db.exec("PRAGMA busy_timeout = 3000;");
     db.exec(SCHEMA);
     migrateSchema(db);
     return new StateStore(db);
@@ -157,6 +183,7 @@ export class StateStore {
         .get(conversationId) as RawRow | undefined;
       const existed = existing !== undefined;
       const previousWatermark = existed ? Number(existing.watermark_step) : -1;
+      const floor = Math.max(watermarkStep, previousWatermark);
       this.db
         .prepare(
           "INSERT INTO delivery_tickets (seq, conversation_id, existed, previous_watermark)" +
@@ -169,27 +196,89 @@ export class StateStore {
             "UPDATE conversations SET watermark_step = ?, delivery_seq = ?, updated_at = ?" +
               " WHERE conversation_id = ?",
           )
-          .run(watermarkStep, seq, now, conversationId);
+          .run(floor, seq, now, conversationId);
       } else {
         this.db
           .prepare(
             "INSERT INTO conversations (conversation_id, watermark_step, delivery_seq, created_at, updated_at)" +
               " VALUES (?, ?, ?, ?, ?)",
           )
-          .run(conversationId, watermarkStep, seq, now, now);
+          .run(conversationId, floor, seq, now, now);
       }
       this.db.exec("COMMIT;");
-      return { seq, previousWatermark, createdRow: !existed };
+      return { seq, watermarkStep: floor, previousWatermark, createdRow: !existed };
     } catch (error) {
       this.db.exec("ROLLBACK;");
       throw error;
     }
   }
 
-  commitDelivery(conversationId: string, ticket: DeliveryTicket): void {
-    this.db
-      .prepare("DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?")
-      .run(ticket.seq, conversationId);
+  commitDelivery(
+    conversationId: string,
+    ticket: DeliveryTicket,
+    receipt?: number | PendingInput,
+  ): number {
+    const watermark =
+      typeof receipt === "number" ? Math.max(ticket.watermarkStep, receipt) : ticket.watermarkStep;
+    const pending = typeof receipt === "object" ? JSON.stringify(receipt) : null;
+    // Later tickets already captured this step. An older rollback can still undo it.
+    if (!pending && watermark === ticket.watermarkStep) {
+      const removed = this.db
+        .prepare(
+          "DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?" +
+            " AND NOT EXISTS (SELECT 1 FROM delivery_tickets WHERE conversation_id = ? AND seq < ?)" +
+            " AND NOT EXISTS (SELECT 1 FROM conversations WHERE conversation_id = ? AND pending_input IS NOT NULL)",
+        )
+        .run(ticket.seq, conversationId, conversationId, ticket.seq, conversationId);
+      if (removed.changes) return watermark;
+    }
+
+    this.commitWatermark(conversationId, watermark, () => {
+      const removed = this.db
+        .prepare("DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?")
+        .run(ticket.seq, conversationId);
+      if (!removed.changes) return false;
+      this.db
+        .prepare(
+          "UPDATE conversations SET watermark_step = MAX(watermark_step, ?)," +
+            " pending_input = CASE WHEN receipt_seq < ? THEN ? ELSE pending_input END," +
+            " receipt_seq = MAX(receipt_seq, ?) WHERE conversation_id = ?",
+        )
+        .run(watermark, ticket.seq, pending, ticket.seq, conversationId);
+      return true;
+    });
+    return watermark;
+  }
+
+  confirmInput(conversationId: string, pending: PendingInput, step: number): void {
+    this.commitWatermark(conversationId, step, () => {
+      const updated = this.db
+        .prepare(
+          "UPDATE conversations SET pending_input = NULL, watermark_step = MAX(watermark_step, ?)" +
+            " WHERE conversation_id = ? AND receipt_seq = ? AND pending_input IS NOT NULL",
+        )
+        .run(step, conversationId, pending.seq);
+      return !!updated.changes;
+    });
+  }
+
+  // A later rejection must not undo a step confirmed by a receipt or by the transcript.
+  private commitWatermark(id: string, step: number, apply: () => boolean): void {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      if (apply()) {
+        this.db
+          .prepare(
+            "UPDATE delivery_tickets SET existed = 1, previous_watermark = MAX(COALESCE(previous_watermark, -1), ?)" +
+              " WHERE conversation_id = ?",
+          )
+          .run(step, id);
+      }
+      this.db.exec("COMMIT;");
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
   }
 
   private nextSeqLocked(): number {
