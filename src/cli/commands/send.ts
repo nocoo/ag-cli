@@ -91,9 +91,10 @@ export async function runSendCommand(
     const watermarkStep = maxStepIndex(observation.steps) + 1;
     let ticket: DeliveryTicket | undefined;
     try {
-      const client = await AgentApiClient.connect({
+      const client = await AgentApiClient.connectForSend({
         antigravityDir: paths.antigravityDir,
         agentapiBin: paths.agentapiBin,
+        asUser,
         baseEnv: context.env,
       });
       ticket = store.beginDelivery(resolved.conversationId, watermarkStep);

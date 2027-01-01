@@ -165,6 +165,8 @@ Usage: ag-cli send [OPTIONS] <C> <TEXT>
 | `--no-notify` / `--raw` | boolean | 同 `ag-cli run` |
 | `--json` | boolean | 输出发送回执 JSON（含更新后的 `watermarkStep`） |
 
+App Sidecar 环境中的 `--as-user` 直接使用 App 提供的环境调用官方 `agentapi`，无需发现 hub。是否允许以用户身份发送由官方程序判断，其他调用仍使用发现的 daemon。Sidecar 调用只接受收件人匹配的成功回执，失败或无法确认时不回显 App 诊断，也不自动重试。
+
 **安全保护规则**：
 - 若目标会话当前处于 `blocked` 且未传 `--force`，`ag-cli send` 拒绝投递并返回错误码 `blocked_conversation`（提示先 `ag-cli read` 查看问题或审批）。
 - 若目标会话当前处于 `working` 且未显式传 `--if working` 或 `--force`，默认仍允许排队发送（Antigravity 原生支持 queued user input），但在返回 JSON 中显式标记 `"queued": true`。
