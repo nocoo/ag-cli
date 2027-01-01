@@ -11,20 +11,15 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { StringDecoder } from "node:string_decoder";
 
 import { parseTranscriptText, type TranscriptStep } from "../domain/transcript-parser";
-import {
-  type ConversationSummaryRow,
-  resolveConversationDataDir,
-  type SummariesReader,
-} from "./summaries-reader";
+import { type ConversationSummaryRow, resolveConversationDataDir } from "./summaries-reader";
 
 export type WatchChangeSource = "transcript" | "summaries" | "state";
 
 export interface TranscriptWatcherOptions {
   antigravityDir: string;
-  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir" | "step_count">;
+  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir">;
   conversationId: string;
   summariesDbPath?: string;
   stateDbPath?: string;
@@ -34,6 +29,7 @@ export interface TranscriptWatcherOptions {
 }
 
 interface TranscriptPaths {
+  dataDir: string;
   brain: string;
   conversation: string;
   logs: string;
@@ -43,8 +39,7 @@ interface TranscriptPaths {
 
 interface FileCursor {
   byteOffset: number;
-  partial: string;
-  decoder: StringDecoder;
+  partial: Buffer[];
   inode: number | null;
   size: number;
   mtimeMs: number;
@@ -54,9 +49,20 @@ interface FileCursor {
   contentHash: string;
 }
 
+// Decode only complete JSONL records. A UTF-8 character can straddle two writes.
+function splitRecords(partial: Buffer[], bytes: Buffer) {
+  const end = bytes.lastIndexOf(0x0a) + 1;
+  if (end === 0) return { text: "", partial: [...partial, bytes] };
+  const block = bytes.subarray(0, end);
+  return {
+    text: (partial.length ? Buffer.concat([...partial, block]) : block).toString("utf8"),
+    partial: end === bytes.length ? [] : [Buffer.from(bytes.subarray(end))],
+  };
+}
+
 export class TranscriptWatcher {
   private readonly antigravityDir: string;
-  private readonly conversationId: string;
+  readonly conversationId: string;
   private readonly debounceMs: number;
   private readonly fallbackMs: number;
   private summary: TranscriptWatcherOptions["summary"];
@@ -96,11 +102,14 @@ export class TranscriptWatcher {
     if (this.resolvedPaths) {
       return this.resolvedPaths;
     }
-    const dir = resolveConversationDataDir(this.antigravityDir, this.conversationId, this.summary);
+    const dir = this.summary
+      ? resolveConversationDataDir(this.antigravityDir, this.conversationId, this.summary)
+      : this.antigravityDir;
     const brain = join(dir, "brain");
     const conversation = join(brain, this.conversationId);
     const logs = join(conversation, ".system_generated", "logs");
     const paths = {
+      dataDir: dir,
       brain,
       conversation,
       logs,
@@ -117,8 +126,7 @@ export class TranscriptWatcher {
   private static emptyCursor(): FileCursor {
     return {
       byteOffset: 0,
-      partial: "",
-      decoder: new StringDecoder("utf8"),
+      partial: [],
       inode: null,
       size: 0,
       mtimeMs: 0,
@@ -133,11 +141,12 @@ export class TranscriptWatcher {
     return this.generationCount;
   }
 
-  get siblingStepCount(): number | undefined {
-    if (!this.resolvedPaths || this.resolvedPaths.brain === join(this.antigravityDir, "brain")) {
-      return undefined;
-    }
-    return this.summary?.step_count;
+  get dataDir(): string | undefined {
+    return this.resolvedPaths?.dataDir;
+  }
+
+  get lastStepIndex(): number {
+    return this.transcript.lastStepIndex;
   }
 
   start(): void {
@@ -156,7 +165,7 @@ export class TranscriptWatcher {
       this.attachWatchDir(dirname(this.stateDbPath));
       this.primeStateBaseline();
     }
-    this.primeTranscriptBaseline();
+    this.primeTranscriptBaseline(paths.transcript);
     this.fallbackTimer = setInterval(() => {
       this.fallbackCheck();
     }, this.fallbackMs);
@@ -178,8 +187,7 @@ export class TranscriptWatcher {
     }
   }
 
-  private primeTranscriptBaseline(): void {
-    const path = this.paths.transcript;
+  private primeTranscriptBaseline(path: string): void {
     if (!existsSync(path)) {
       return;
     }
@@ -285,7 +293,8 @@ export class TranscriptWatcher {
       return;
     }
     let transcriptChanged = false;
-    const path = this.paths.transcript;
+    const paths = this.paths;
+    const path = paths.transcript;
     if (existsSync(path)) {
       const stats = statSync(path);
       if (
@@ -334,23 +343,22 @@ export class TranscriptWatcher {
       }
     }
 
-    this.attachLateLogsDir();
+    this.attachLateLogsDir(this.resolvedPaths?.logs ?? paths.logs);
   }
 
-  private attachLateLogsDir(): void {
+  private attachLateLogsDir(logsDir: string): void {
     if (this.closed) {
       return;
     }
-    const logsDir = this.paths.logs;
     if (!this.watchedDirs.has(logsDir) && existsSync(logsDir)) {
       this.attachWatchDir(logsDir);
       this.onChange("transcript");
     }
   }
 
-  readNewSteps(reader?: SummariesReader | null): TranscriptStep[] {
-    if (!this.resolvedPaths && reader) {
-      this.summary = reader.getConversation(this.conversationId);
+  readNewSteps(summary?: TranscriptWatcherOptions["summary"]): TranscriptStep[] {
+    if (!this.resolvedPaths && summary) {
+      this.summary = summary;
     }
     const steps = this.readIncremental(
       this.paths.transcript,
@@ -385,8 +393,7 @@ export class TranscriptWatcher {
 
   private static resetCursor(cursor: FileCursor): void {
     cursor.byteOffset = 0;
-    cursor.partial = "";
-    cursor.decoder = new StringDecoder("utf8");
+    cursor.partial = [];
     cursor.hash = createHash("sha256");
     cursor.contentHash = "";
     cursor.lastStepIndex = -1;
@@ -475,7 +482,7 @@ export class TranscriptWatcher {
     }
     const fd = openSync(path, "r");
     try {
-      let steps: TranscriptStep[] = [];
+      const steps: TranscriptStep[] = [];
       let offset = cursor.byteOffset;
       while (offset < stats.size) {
         const length = Math.min(64 * 1024, stats.size - offset);
@@ -485,15 +492,11 @@ export class TranscriptWatcher {
           break;
         }
         offset += bytes;
-        cursor.hash.update(buffer.subarray(0, bytes));
-        const text = cursor.decoder.write(buffer.subarray(0, bytes));
-        const chunk = cursor.partial + text;
-        const lines = chunk.split("\n");
-        cursor.partial = lines.pop() ?? "";
-        const parsed = parseTranscriptText(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
-        if (parsed.length > 0) {
-          steps = [...steps, ...parsed];
-        }
+        const data = buffer.subarray(0, bytes);
+        cursor.hash.update(data);
+        const { text, partial } = splitRecords(cursor.partial, data);
+        cursor.partial = partial;
+        steps.push(...parseTranscriptText(text));
       }
       cursor.byteOffset = offset;
       TranscriptWatcher.recordStat(cursor, stats);
@@ -531,21 +534,9 @@ export class TranscriptWatcher {
         offset += bytes;
       }
       const appended = Buffer.concat(chunks);
-      const text = new StringDecoder("utf8").write(appended);
-      const chunk = cursor.partial + text;
-      const lines = chunk.split("\n");
-      const trailing = lines.pop() ?? "";
-      if (lines.length === 0) {
-        cursor.partial = trailing;
-        cursor.byteOffset = stats.size;
-        cursor.hash.update(appended);
-        cursor.contentHash = cursor.hash.copy().digest("hex");
-        TranscriptWatcher.recordStat(cursor, stats);
-        replace(cursor);
-        return [];
-      }
-      const completeLines = lines.filter((line) => line.trim().length > 0);
-      const parsed = parseTranscriptText(`${lines.join("\n")}\n`);
+      const { text, partial } = splitRecords(cursor.partial, appended);
+      const completeLines = text.split("\n").filter((line) => line.trim().length > 0);
+      const parsed = parseTranscriptText(text);
       if (parsed.length !== completeLines.length) {
         return null;
       }
@@ -556,7 +547,7 @@ export class TranscriptWatcher {
         }
         lastIndex = step.step_index;
       }
-      cursor.partial = trailing;
+      cursor.partial = partial;
       cursor.byteOffset = stats.size;
       cursor.hash.update(appended);
       cursor.contentHash = cursor.hash.copy().digest("hex");

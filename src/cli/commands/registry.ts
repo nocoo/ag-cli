@@ -6,6 +6,7 @@ import type { ManagedConversation, TargetRegistry } from "../../domain/target-re
 import {
   aggregateTelemetry,
   latestModel,
+  maxStepIndex,
   parseTranscriptText,
   segmentTurns,
   type TranscriptStep,
@@ -80,19 +81,17 @@ export function buildTargetRegistry(
   reader: SummariesReader | null,
   store: StateStore | null = null,
 ): TargetRegistry {
-  const managed: ManagedConversation[] =
-    store === null
-      ? []
-      : store.listManaged().map((row) => ({
-          shortId: row.shortId,
-          conversationId: row.conversationId,
-          name: row.name,
-          lastName: row.lastName,
-          terminated: row.terminated,
-        }));
+  return registryFromRows(paths, store?.listManaged() ?? [], reader?.listConversations() ?? []);
+}
+
+export function registryFromRows(
+  paths: ResolvedPaths,
+  managed: ManagedConversation[],
+  summaries: ConversationSummaryRow[],
+): TargetRegistry {
   return {
     managed,
-    summaryIds: reader === null ? [] : reader.listConversations().map((row) => row.conversation_id),
+    summaryIds: summaries.map((row) => row.conversation_id),
     brainIds: collectBrainIds(paths.brainDir),
   };
 }
@@ -159,7 +158,23 @@ export function observeConversation(
   const summary = reader?.getConversation(conversationId);
   const dataDir = resolveConversationDataDir(paths.antigravityDir, conversationId, summary);
   const steps = stepsArg ?? loadTranscriptSteps(dataDir, conversationId);
-  const archived = isConversationArchived(dataDir, conversationId);
+  const observation = observeSteps(conversationId, summary, steps, store);
+  return {
+    ...observation,
+    dataDir,
+    archived: isConversationArchived(dataDir, conversationId),
+    model: latestModel(steps) ?? observation.managed?.model ?? null,
+    telemetry: aggregateTelemetry(steps),
+    artifacts: listBrainArtifacts(join(dataDir, "brain"), conversationId),
+  };
+}
+
+export function observeSteps(
+  conversationId: string,
+  summary: ConversationSummaryRow | undefined,
+  steps: TranscriptStep[],
+  store: StateStore | null,
+) {
   const managed = store?.findByConversationId(conversationId) ?? undefined;
   const watermarkStep = managed?.watermarkStep ?? -1;
   const turns = segmentTurns(steps);
@@ -178,7 +193,7 @@ export function observeConversation(
     awaitingArtifactFeedback: currentTurnAwaitingArtifactFeedback(steps),
   };
   const status = deriveConversationStatus(facts);
-  const completedTurns = countCompletedTurns(turns);
+  const completedTurns = managed ? countCompletedTurns(turns) : 0;
   if (store !== null && managed !== undefined && completedTurns > managed.lastTurn) {
     try {
       store.setLastTurn(conversationId, completedTurns);
@@ -187,22 +202,33 @@ export function observeConversation(
       // best-effort bookkeeping: observation must never fail on a locked db
     }
   }
-  return {
-    conversationId,
-    dataDir,
-    archived,
-    summary,
-    managed,
-    model: latestModel(steps) ?? managed?.model ?? null,
-    steps,
-    turns,
-    telemetry: aggregateTelemetry(steps),
-    artifacts: listBrainArtifacts(join(dataDir, "brain"), conversationId),
-    status,
-    watermarkStep,
-  };
+  return { conversationId, summary, managed, steps, turns, status, watermarkStep, completedTurns };
 }
 
 export function currentCallerId(env: Record<string, string | undefined>): string | undefined {
   return resolveCallerId(env);
+}
+
+export async function deliverMessage(
+  store: StateStore,
+  target: Pick<ConversationObservation, "conversationId" | "steps" | "summary" | "dataDir">,
+  send: () => Promise<{ stepIndex?: number }>,
+) {
+  const { conversationId, steps, summary, dataDir } = target;
+  const nextStep = Math.max(maxStepIndex(steps) + 1, summary?.step_count ?? 0);
+  const ticket = store.beginDelivery(conversationId, nextStep);
+  try {
+    const { stepIndex } = await send();
+    const confirmed = stepIndex !== undefined && Number.isSafeInteger(stepIndex) && stepIndex >= 0;
+    const watermarkStep = store.commitDelivery(
+      conversationId,
+      ticket,
+      confirmed ? stepIndex : undefined,
+    );
+    const sampledDir = summary || steps.length ? dataDir : null;
+    return { watermarkStep, unconfirmedDir: confirmed ? undefined : sampledDir };
+  } catch (error) {
+    store.rollbackDelivery(conversationId, ticket);
+    throw error;
+  }
 }

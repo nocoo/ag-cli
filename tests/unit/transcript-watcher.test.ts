@@ -644,10 +644,14 @@ describe("in-place rewrite detection (review F12)", () => {
       expect(watcher.readNewSteps()).toEqual([]);
       expect(readSyncMeter.bytes).toBe(0);
 
-      const extra = step(1);
-      appendFileSync(path, extra);
+      const extra = Buffer.from(step(1, { content: "完成 ✅" }));
+      const split = extra.indexOf("成") + 1;
+      appendFileSync(path, extra.subarray(0, split));
+      expect(watcher.readNewSteps()).toEqual([]);
+      appendFileSync(path, extra.subarray(split));
       const fresh = watcher.readNewSteps();
       expect(fresh).toHaveLength(1);
+      expect(fresh[0]?.content).toBe("完成 ✅");
       expect(readSyncMeter.bytes).toBe(extra.length);
     } finally {
       readSpy.mockRestore();
@@ -715,7 +719,7 @@ describe("in-place rewrite detection (review F12)", () => {
     watcher.close();
   });
 
-  it("buffers partial appends without emitting steps on the fast path", () => {
+  it("buffers partial appends split inside a UTF-8 character on the fast path", () => {
     const instance = sandbox();
     mkdirSync(logsDir(instance), { recursive: true });
     const path = transcriptPath(instance);
@@ -726,12 +730,14 @@ describe("in-place rewrite detection (review F12)", () => {
       onChange: () => {},
     });
     watcher.readNewSteps();
-    appendFileSync(path, '{"step_index":1,"type":"GEN');
+    const reply = Buffer.from(step(1, { content: "完成 ✅" }));
+    const split = reply.indexOf("成") + 1;
+    appendFileSync(path, reply.subarray(0, split));
     expect(watcher.readNewSteps()).toEqual([]);
-    appendFileSync(path, '","status":"DONE"}\n');
+    appendFileSync(path, reply.subarray(split));
     const fresh = watcher.readNewSteps();
     expect(fresh).toHaveLength(1);
-    expect(fresh[0]?.step_index).toBe(1);
+    expect(fresh[0]).toMatchObject({ step_index: 1, content: "完成 ✅" });
     watcher.close();
   });
 });

@@ -24,6 +24,7 @@ export interface ManagedRow {
 
 export interface DeliveryTicket {
   seq: number;
+  watermarkStep: number;
   previousWatermark: number;
   createdRow: boolean;
 }
@@ -157,6 +158,7 @@ export class StateStore {
         .get(conversationId) as RawRow | undefined;
       const existed = existing !== undefined;
       const previousWatermark = existed ? Number(existing.watermark_step) : -1;
+      const floor = Math.max(watermarkStep, previousWatermark);
       this.db
         .prepare(
           "INSERT INTO delivery_tickets (seq, conversation_id, existed, previous_watermark)" +
@@ -169,27 +171,60 @@ export class StateStore {
             "UPDATE conversations SET watermark_step = ?, delivery_seq = ?, updated_at = ?" +
               " WHERE conversation_id = ?",
           )
-          .run(watermarkStep, seq, now, conversationId);
+          .run(floor, seq, now, conversationId);
       } else {
         this.db
           .prepare(
             "INSERT INTO conversations (conversation_id, watermark_step, delivery_seq, created_at, updated_at)" +
               " VALUES (?, ?, ?, ?, ?)",
           )
-          .run(conversationId, watermarkStep, seq, now, now);
+          .run(conversationId, floor, seq, now, now);
       }
       this.db.exec("COMMIT;");
-      return { seq, previousWatermark, createdRow: !existed };
+      return { seq, watermarkStep: floor, previousWatermark, createdRow: !existed };
     } catch (error) {
       this.db.exec("ROLLBACK;");
       throw error;
     }
   }
 
-  commitDelivery(conversationId: string, ticket: DeliveryTicket): void {
-    this.db
-      .prepare("DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?")
-      .run(ticket.seq, conversationId);
+  commitDelivery(conversationId: string, ticket: DeliveryTicket, stepIndex?: number): number {
+    const watermark = Math.max(ticket.watermarkStep, stepIndex ?? -1);
+    // Later tickets already captured this step. An older rollback can still undo it.
+    if (watermark === ticket.watermarkStep) {
+      const removed = this.db
+        .prepare(
+          "DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?" +
+            " AND NOT EXISTS (SELECT 1 FROM delivery_tickets WHERE conversation_id = ? AND seq < ?)",
+        )
+        .run(ticket.seq, conversationId, conversationId, ticket.seq);
+      if (removed.changes) return watermark;
+    }
+
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const removed = this.db
+        .prepare("DELETE FROM delivery_tickets WHERE seq = ? AND conversation_id = ?")
+        .run(ticket.seq, conversationId);
+      if (removed.changes) {
+        this.db
+          .prepare(
+            "UPDATE conversations SET watermark_step = MAX(watermark_step, ?) WHERE conversation_id = ?",
+          )
+          .run(watermark, conversationId);
+        this.db
+          .prepare(
+            "UPDATE delivery_tickets SET existed = 1, previous_watermark = MAX(COALESCE(previous_watermark, -1), ?)" +
+              " WHERE conversation_id = ?",
+          )
+          .run(watermark, conversationId);
+      }
+      this.db.exec("COMMIT;");
+      return watermark;
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
   }
 
   private nextSeqLocked(): number {

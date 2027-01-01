@@ -1,15 +1,19 @@
 import { type CallerContext, detectCallerContext, wrapOutboundPrompt } from "../../domain/envelope";
 import { resolveTarget } from "../../domain/target-resolver";
-import { maxStepIndex } from "../../domain/transcript-parser";
 import { AgentApiClient } from "../../infra/agentapi-client";
 import { resolvePaths } from "../../infra/paths";
-import { type DeliveryTicket, StateStore } from "../../infra/state-store";
+import { StateStore } from "../../infra/state-store";
 import { openSummariesReader } from "../../infra/summaries-reader";
 import { AgCliError } from "../../types/protocol";
 import { emitJson, emitText, resolveMode, type StreamLike } from "../format";
 import { parseCommandFlags } from "../index";
 import { awaitSettledStatus } from "./await-settled";
-import { buildTargetRegistry, currentCallerId, observeConversation } from "./registry";
+import {
+  buildTargetRegistry,
+  currentCallerId,
+  deliverMessage,
+  observeConversation,
+} from "./registry";
 
 const IF_STATUSES = new Set(["idle", "done", "working"]);
 
@@ -53,7 +57,9 @@ export async function runSendCommand(
 
   const paths = resolvePaths(context.env);
   const store = StateStore.open(paths.stateDbPath, { create: true });
-  const reader = openSummariesReader(paths.summariesDbPath);
+  const reader = openSummariesReader(paths.summariesDbPath, {
+    waitForTable: flags.flags.has("wait"),
+  });
   try {
     const resolved = resolveTarget(target, buildTargetRegistry(paths, reader, store), {
       callerId: currentCallerId(context.env),
@@ -88,27 +94,21 @@ export async function runSendCommand(
       raw: flags.flags.has("raw"),
     });
 
-    const watermarkStep = maxStepIndex(observation.steps) + 1;
-    let ticket: DeliveryTicket | undefined;
-    let deliveredStep: number | undefined;
+    let delivery;
     try {
       const client = await AgentApiClient.connect({
         antigravityDir: paths.antigravityDir,
         agentapiBin: paths.agentapiBin,
         baseEnv: context.env,
       });
-      ticket = store.beginDelivery(resolved.conversationId, watermarkStep);
-      const receipt = await client.sendMessage(resolved.conversationId, message, {
-        title,
-        asUser,
-        model: trimmedModel,
-      });
-      deliveredStep = receipt.stepIndex;
-      store.commitDelivery(resolved.conversationId, ticket);
+      delivery = await deliverMessage(store, observation, () =>
+        client.sendMessage(resolved.conversationId, message, {
+          title,
+          asUser,
+          model: trimmedModel,
+        }),
+      );
     } catch (error) {
-      if (ticket !== undefined) {
-        store.rollbackDelivery(resolved.conversationId, ticket);
-      }
       if (
         asUser &&
         error instanceof AgCliError &&
@@ -120,6 +120,7 @@ export async function runSendCommand(
       }
       throw error;
     }
+    const { watermarkStep, unconfirmedDir } = delivery;
     const row = store.findByConversationId(resolved.conversationId) as {
       shortId: number;
       name: string | null;
@@ -132,7 +133,7 @@ export async function runSendCommand(
       const outcome = await awaitSettledStatus({
         paths,
         reader,
-        allowLateSummaries: deliveredStep === watermarkStep,
+        unconfirmedDir,
         store,
         conversationId: resolved.conversationId,
         timeoutSec,

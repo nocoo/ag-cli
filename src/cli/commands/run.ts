@@ -3,12 +3,11 @@ import { randomUUID } from "node:crypto";
 import { type CallerContext, detectCallerContext, wrapOutboundPrompt } from "../../domain/envelope";
 import { resolveTarget } from "../../domain/target-resolver";
 import { loadTemplate, type ParsedTemplate } from "../../domain/template-parser";
-import { maxStepIndex } from "../../domain/transcript-parser";
 import { assertAlias } from "../../domain/validation";
 import { AgentApiClient } from "../../infra/agentapi-client";
 import { resolvePaths } from "../../infra/paths";
 import { StateStore } from "../../infra/state-store";
-import { openSummariesReader } from "../../infra/summaries-reader";
+import { openSummariesReader, resolveConversationDataDir } from "../../infra/summaries-reader";
 import { AgCliError } from "../../types/protocol";
 import { emitJson, emitText, resolveMode, type StreamLike } from "../format";
 import { parseCommandFlags } from "../index";
@@ -16,6 +15,7 @@ import { awaitSettledStatus } from "./await-settled";
 import {
   buildTargetRegistry,
   currentCallerId,
+  deliverMessage,
   loadTranscriptSteps,
   observeConversation,
 } from "./registry";
@@ -114,7 +114,9 @@ export async function runRunCommand(
 
   const paths = resolvePaths(context.env);
   const store = StateStore.open(paths.stateDbPath, { create: true });
-  const reader = openSummariesReader(paths.summariesDbPath);
+  const reader = openSummariesReader(paths.summariesDbPath, {
+    waitForTable: !flags.flags.has("bg"),
+  });
   const reservationToken = randomUUID();
   let reservationHeld = false;
   try {
@@ -205,31 +207,27 @@ export async function runRunCommand(
 
     if (flags.flags.has("reuse") && name !== undefined) {
       const existing = store.findActiveByName(name);
-      const upstreamKilled =
-        existing === undefined
-          ? false
-          : (reader?.getConversation(existing.conversationId)?.killed ?? 0) === 1;
+      const previous = existing && reader?.getConversation(existing.conversationId);
+      const upstreamKilled = previous?.killed === 1;
       if (existing !== undefined && upstreamKilled) {
         store.markTerminated(existing.conversationId);
       }
       if (existing !== undefined && !upstreamKilled) {
-        const prevMax = maxStepIndex(
-          loadTranscriptSteps(paths.antigravityDir, existing.conversationId),
+        const dataDir = resolveConversationDataDir(
+          paths.antigravityDir,
+          existing.conversationId,
+          previous,
         );
-        const watermarkStep = prevMax + 1;
-        const ticket = store.beginDelivery(existing.conversationId, watermarkStep);
-        let deliveredStep: number | undefined;
-        try {
-          const receipt = await client.sendMessage(existing.conversationId, message, {
-            title: flags.values.get("title"),
-            projectId: existing.projectId ?? projectId ?? undefined,
-          });
-          deliveredStep = receipt.stepIndex;
-          store.commitDelivery(existing.conversationId, ticket);
-        } catch (error) {
-          store.rollbackDelivery(existing.conversationId, ticket);
-          throw error;
-        }
+        const steps = loadTranscriptSteps(dataDir, existing.conversationId);
+        const { watermarkStep, unconfirmedDir } = await deliverMessage(
+          store,
+          { conversationId: existing.conversationId, steps, summary: previous, dataDir },
+          () =>
+            client.sendMessage(existing.conversationId, message, {
+              title: flags.values.get("title"),
+              projectId: existing.projectId ?? projectId ?? undefined,
+            }),
+        );
         if (labelPairs.length > 0) {
           store.setLabels(existing.conversationId, labelPairs);
         }
@@ -238,7 +236,7 @@ export async function runRunCommand(
           context,
           paths,
           reader,
-          deliveredStep,
+          unconfirmedDir,
           store,
           timeoutSec,
           summary: {
@@ -333,20 +331,19 @@ async function finishRun(options: {
   context: { env: Record<string, string | undefined>; stdout: StreamLike; stderr: StreamLike };
   paths: ReturnType<typeof resolvePaths>;
   reader: ReturnType<typeof openSummariesReader>;
-  deliveredStep?: number;
+  unconfirmedDir?: string | null;
   store: StateStore;
   timeoutSec: number;
   summary: RunSummary;
 }): Promise<number> {
   const { flags, context, paths, reader, store, timeoutSec, summary } = options;
-  const observation = observeConversation(paths, reader, summary.conversationId, store);
-  summary.status = observation.status;
-
-  if (!flags.flags.has("bg")) {
+  if (flags.flags.has("bg")) {
+    summary.status = observeConversation(paths, reader, summary.conversationId, store).status;
+  } else {
     const outcome = await awaitSettledStatus({
       paths,
       reader,
-      allowLateSummaries: !summary.reused || options.deliveredStep === summary.watermarkStep,
+      unconfirmedDir: options.unconfirmedDir,
       store,
       conversationId: summary.conversationId,
       timeoutSec,

@@ -290,7 +290,7 @@ describe("delivery tickets and rollback (review R3 F2)", () => {
     const store = StateStore.open(statePath(instance), { create: true });
     try {
       const ticket = store.beginDelivery(first, 4);
-      expect(ticket).toEqual({ seq: 1, previousWatermark: -1, createdRow: true });
+      expect(ticket).toEqual({ seq: 1, watermarkStep: 4, previousWatermark: -1, createdRow: true });
       expect(store.findByConversationId(first)).toMatchObject({
         watermarkStep: 4,
         deliverySeq: 1,
@@ -340,6 +340,28 @@ describe("delivery tickets and rollback (review R3 F2)", () => {
     }
   });
 
+  for (const confirmed of [2, 4]) {
+    it(`keeps a confirmed step when overlapping deliveries roll back (step ${confirmed})`, () => {
+      const instance = sandbox();
+      const store = StateStore.open(statePath(instance), { create: true });
+      try {
+        const older = store.beginDelivery(first, 2);
+        const sent = store.beginDelivery(first, 2);
+        const newer = store.beginDelivery(first, 6);
+        store.commitDelivery(first, sent, confirmed);
+        expect(store.findByConversationId(first)?.watermarkStep).toBe(6);
+        store.rollbackDelivery(first, older);
+        store.rollbackDelivery(first, newer);
+        expect(store.findByConversationId(first)?.watermarkStep).toBe(confirmed);
+        const stale = store.beginDelivery(first, 1);
+        store.commitDelivery(first, stale);
+        expect(store.findByConversationId(first)?.watermarkStep).toBe(confirmed);
+      } finally {
+        store.close();
+      }
+    });
+  }
+
   it("rollback of a ticket that created the row deletes the row when nothing else landed", () => {
     const instance = sandbox();
     const store = StateStore.open(statePath(instance), { create: true });
@@ -376,6 +398,7 @@ describe("delivery tickets and rollback (review R3 F2)", () => {
       store.removeConversation(first);
       const fresh = store.beginDelivery(first, 3);
       expect(fresh.seq).toBeGreaterThan(old.seq);
+      store.commitDelivery(first, old, 8);
       expect(store.rollbackDelivery(first, old)).toBe(false);
       expect(store.findByConversationId(first)).toBeDefined();
       expect(store.findByConversationId(first)?.watermarkStep).toBe(3);
@@ -438,7 +461,7 @@ describe("delivery tickets and rollback (review R3 F2)", () => {
         deliverySeq: 0,
       });
       const ticket = store.beginDelivery(first, 9);
-      expect(ticket).toEqual({ seq: 1, previousWatermark: 7, createdRow: false });
+      expect(ticket).toEqual({ seq: 1, watermarkStep: 9, previousWatermark: 7, createdRow: false });
     } finally {
       store.close();
     }

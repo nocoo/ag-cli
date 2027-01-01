@@ -853,49 +853,82 @@ describe("run command", () => {
     expect(stdoutJson(ctx)).toMatchObject({ status: "done" });
   });
 
-  for (const [command, stepIndex, expected] of [
-    ["send", undefined, 124],
-    ["reuse", 4, 124],
-    ["send", 2, 0],
-    ["reuse", 2, 0],
+  for (const [command, initial, stepIndex, visible, expected] of [
+    ["send", "sibling only", undefined, 4, 124],
+    ["reuse", "no database", 4, 4, 124],
+    ["send", "no database", 2, 4, 0],
+    ["reuse", "no database", 2, 4, 0],
+    ["send", "no database", 4, 6, 0],
+    ["send", "no table", 2, 4, 0],
+    ["send", "no row", undefined, 4, 124],
+    ["send", "no database", undefined, 4, 0],
+    ["send", "no history", undefined, 4, 124],
+    ["reuse", "sibling", 2, 2, 124],
+    ["reuse", "sibling", undefined, 4, 0],
+    ["send", "partial log", undefined, 4, 124],
+    ["send", "primary", 4, 4, 124],
   ] as const) {
-    it(`checks the dispatch step before using a late summaries database (${command}, ${stepIndex})`, async () => {
+    it(`checks the dispatch step (${command}, ${initial}, receipt ${stepIndex}, ${visible} visible steps)`, async () => {
       const { instance } = await prepared();
-      rmSync(instance.summariesDbPath);
       const id = "33333333-3333-4333-8333-333333333333";
       const store = StateStore.open(join(instance.agCliHome, "state.db"), { create: true });
       store.registerConversation(id, { name: "worker" });
       store.close();
-      const dir = stepIndex === undefined ? "antigravity-cli" : "antigravity";
+      const sibling = initial === "sibling" || initial === "no row" || initial === "sibling only";
+      const dir = sibling ? "antigravity-cli" : "antigravity";
       const logs = join(instance.root, dir, "brain", id, ".system_generated", "logs");
       mkdirSync(logs, { recursive: true });
-      const file = join(logs, "transcript.jsonl");
-      const turn = (index: number) =>
-        `{"step_index":${index},"type":"USER_INPUT","status":"DONE"}\n` +
-        `{"step_index":${index + 1},"type":"PLANNER_RESPONSE","status":"DONE"}\n`;
-      writeFileSync(file, turn(0));
+      const writeLog = (count: number) => {
+        const lines = Array.from({ length: count }, (_, step_index) =>
+          JSON.stringify({
+            step_index,
+            type: step_index % 2 ? "PLANNER_RESPONSE" : "USER_INPUT",
+            status: "DONE",
+          }),
+        );
+        writeFileSync(join(logs, "transcript.jsonl"), lines.join("\n") + "\n");
+      };
+      const writeSummary = (count: number) => {
+        const db = initSummariesDb(instance);
+        db.prepare(
+          "INSERT OR REPLACE INTO conversation_summaries (conversation_id, step_count, app_data_dir) VALUES (?, ?, ?)",
+        ).run(id, count, dir);
+        db.close();
+      };
+      if (initial !== "no history") writeLog(2);
+      if (initial === "no database" || initial === "sibling only") rmSync(instance.summariesDbPath);
+      else if (initial === "no table") writeFileSync(instance.summariesDbPath, "");
+      else if (initial !== "no row" && initial !== "no history") {
+        writeSummary(initial === "partial log" ? 4 : 2);
+      }
+
       const ack = spyOn(AgentApiClient.prototype, "sendMessage").mockImplementationOnce(
         async () => {
-          // The second visible turn may also predate the acknowledged dispatch.
-          writeFileSync(file, turn(0) + turn(2));
-          const db = initSummariesDb(instance);
-          db.prepare(
-            "INSERT INTO conversation_summaries (conversation_id, step_count, app_data_dir) VALUES (?, 4, ?)",
-          ).run(id, dir);
-          db.close();
+          writeLog(visible);
+          writeSummary(visible);
           return { conversationId: id, stepIndex };
         },
       );
       try {
         const ctx = context(false, instance.env);
         const args = command === "send" ? ["send", "--wait"] : ["run", "--reuse", "--name"];
-        expect(await runCli([...args, "worker", "--json", "--timeout", "1", "new"], ctx)).toBe(
-          expected,
-        );
+        const code = await runCli([...args, "worker", "--json", "--timeout", "1", "new"], ctx);
+        expect(code).toBe(expected);
         expect(ack).toHaveBeenCalledTimes(1);
         expect(stdoutJson(ctx)).toMatchObject(
           expected === 0 ? { status: "done" } : { reason: "timeout" },
         );
+        if (initial === "sibling") expect(stdoutJson(ctx)).toMatchObject({ watermarkStep: 2 });
+        if (initial === "partial log") expect(stdoutJson(ctx)).toMatchObject({ watermarkStep: 4 });
+        if (initial === "primary") {
+          const retry = () =>
+            runCli(["wait", "worker", "--json", "--timeout", "1"], context(false, instance.env));
+          expect(await retry()).toBe(124);
+          expect(stdoutJson(ctx)).toMatchObject({ watermarkStep: 4 });
+          writeLog(6);
+          writeSummary(6);
+          expect(await retry()).toBe(0);
+        }
       } finally {
         ack.mockRestore();
       }

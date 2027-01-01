@@ -61,8 +61,8 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 ```
 
 ### 3.2 算法规则
-1. **发送前采样**：在 `ag-cli run`（`reuse` 模式）或 `ag-cli send` 调用 `agentapi` 前，先读取当前 `transcript.jsonl` 的最大 `step_index`（若文件尚不存在记为 `-1`），记为 `prevMaxStep`。
-2. **锁定目标水位线**：将期望观测到的新入站消息门槛写入 `state.db`：`watermark_step = prevMaxStep + 1`（注：对于 `new-conversation`，`watermark_step = 0`，即必须至少看到 `step_index = 0` 的 `USER_INPUT` 及后续 `PLANNER_RESPONSE`）。
+1. **发送前采样**：`run --reuse` 和 `send` 按会话摘要定位日志，取日志的最大 `step_index` 与摘要的 `step_count - 1` 中较大者作为 `prevMaxStep`。两者都缺失时记为 `-1`。
+2. **锁定目标水位线**：发送前在 `state.db` 记录 `prevMaxStep + 1`，已有更高水位时保留较高值。新会话从 `0` 开始。若回执的 `stepIndex` 更高，提交时提高水位。其他并发投递失败时不能回滚到已确认的步号之前。
 3. **完成判定条件**：
    - 在 `transcript.jsonl` 中已实际观察到 `step_index >= watermark_step` 且 `type IN ("USER_INPUT", "SYSTEM_MESSAGE")` 的入站步骤；
    - 在该入站步骤**之后**，出现了 `type == "PLANNER_RESPONSE"` 且 `status == "DONE"` 且无未决 `tool_calls` 的最终步骤；
@@ -86,7 +86,7 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 ### 4.2 O(1) 增量 Byte Offset 解析
 - 长会话的 `transcript.jsonl` 可能达到数 MB。`TranscriptReader` 在内存状态中保存当前已解析完成的 `byteOffset`：
   - 每次触发更新时，直接 `fs.open` + `read(offset..end)` 读取新增字节；
-  - 按 `\n` 切分完整行（若尾部为半行则暂存缓冲等待下一次刷盘）；
+  - 按 `\n` 切分完整行，保留跨次写入的 UTF-8 字符和未结束的行；
   - 单步耗时 `< 1ms`，彻底避免反复整文件重解析。
 - 对于 `ag-cli read --full`，先根据 `transcript.jsonl` 定位目标 `step_index` 列表及包含 `truncated_fields` 的行号，再按相同行号/索引精准提取 `transcript_full.jsonl` 中对应行的完整 `content` / `thinking` / `tool_calls`。
 
@@ -150,11 +150,11 @@ CREATE INDEX IF NOT EXISTS idx_labels_kv ON labels(key, value);
 - `ag-cli` **绝对禁止**向 `conversation_summaries.db` 或 `conversations/<id>.db` 执行任何 `INSERT`/`UPDATE`/`DELETE` 写入操作，以免破坏 Antigravity `language_server` 的内部事务锁或状态一致性。
 - **多 `app_data_dir` 与原生表支持（Antigravity 2.40.0）**：
   - `conversation_summaries` 包含 `source`（如 `CORTEX_TRAJECTORY_SOURCE_CLI`）与 `app_data_dir`（如 `antigravity`、`antigravity-cli`）；当会话主目录下不存在 `brain/<id>` 且 `app_data_dir` 为安全的单段兄弟目录名（`^[a-zA-Z0-9._-]+$`）时，自动回退读取 `dirname(antigravityDir)/<app_data_dir>/brain/<id>`。
-  - `wait` 沿用 `get`、`read` 的目录优先级，分别查找每个会话的日志。在找到日志文件前继续解析目录，选定后只跟踪该路径。单会话等待返回的状态、步数和回复预览取自同一次观测。
-  - 对已确定的目标，若启动时摘要库尚未创建，`wait` 和同步 `run` 会在收到变化通知和超时检查时尝试打开摘要库，建表完成后复用只读连接。`--children` 仍以启动时能找到的子会话为准。
-  - 对已有会话，`send --wait` 和 `run --reuse` 仅在派发回执的 `stepIndex` 与派发前计算的水位线一致时才补开摘要库。若回执缺少步号或步号不符，沿用原等待行为，避免把晚到的旧回复当成本次结果。
-  - `wait --children any` 只响应新增的父会话消息。启动时取已读日志的最大步号与摘要已记录的最后步号中的较大值。若启动时没有父会话摘要，后来才借助摘要定位到兄弟目录，按首次找到该日志时的步号和摘要划分历史。主目录的新增消息无需等摘要即可唤醒等待。
-  - `wait --children all` 遇到空闲子会话时，若日志尚未同步到摘要记录的最后一步，继续等待日志。已派发任务的子会话还需等到摘要确认状态。没有任何步骤的空闲子会话仍按原规则处理。
+  - `wait` 按 `get`、`read` 的目录优先级查找日志，找到文件后只跟踪该路径。若摘要记录的步数领先于日志，继续等待，避免误报上一轮的回复、审批请求或错误。原生或本地终止标记仍立即生效。状态、步数和回复预览取自同一次读取。
+  - 已能定位会话时，`wait`、同步 `run` 和 `send --wait` 可等待摘要库和表创建完成。同一次等待只监听一份摘要库和状态库，所有子会话共用只读摘要连接。`--children` 只跟踪启动时已知的子会话。
+  - 回执缺少有效步号时，`send --wait` 和同步 `run --reuse` 以派发前读到的会话摘要或日志为准。若两者都没有，或派发后才发现日志在另一个目录，则无法凭这些记录确认本次结果。
+  - `wait --children any` 以启动时日志和摘要中较大的最后步号区分新旧消息。若摘要补全后才知道父会话的日志在哪个兄弟目录，首次读到的历史消息不会唤醒等待。主目录或启动时已知目录的新增消息仍会唤醒等待。
+  - `wait --children all` 仍允许没有步骤的空闲子会话结束等待。已派发的任务需等摘要确认状态。超时时，`target` 指向仍在等待的第一个子会话。
   - `annotations/<id>.pbtxt` 以只读方式解析 `archived: true` 标记，供 `ls` 默认隐藏归档会话。
   - `conversations_fts` 虚拟表由 `ag-cli search` 以只读 `PRAGMA query_only = ON` 查询（默认安全转义 FTS5 保留符号，支持 `bm25` 排序与 `snippet` 摘要）。
 

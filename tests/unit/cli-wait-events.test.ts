@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -6,6 +6,7 @@ import { awaitSettledStatus } from "../../src/cli/commands/await-settled";
 import { type CliContext, runCli } from "../../src/cli/index";
 import { resolvePaths } from "../../src/infra/paths";
 import { StateStore } from "../../src/infra/state-store";
+import { SummariesReader } from "../../src/infra/summaries-reader";
 import {
   createSandbox,
   initSummariesDb,
@@ -83,6 +84,7 @@ describe("wait with antigravity-cli transcripts", () => {
   const input = '{"step_index":0,"type":"USER_INPUT","status":"DONE"}\n';
   const reply = '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"first"}\n';
   const next = '{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE"}\n';
+  const second = '{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"second"}\n';
 
   function fixture() {
     const instance = sandbox();
@@ -107,11 +109,12 @@ describe("wait with antigravity-cli transcripts", () => {
   }
 
   for (const mode of ["direct", "any", "all"]) {
+    const args = mode === "direct" ? [id] : [parent, "--children", mode];
+
     it(`reads completed steps in the sibling directory (${mode})`, async () => {
       const { ctx, wait, summary, transcript } = fixture();
       summary("", "antigravity-cli");
       transcript();
-      const args = mode === "direct" ? [id] : [parent, "--children", mode];
       expect(await wait(...args)).toBe(0);
       expect(stdoutJson(ctx)).toMatchObject({
         reason: "done",
@@ -133,7 +136,7 @@ describe("wait with antigravity-cli transcripts", () => {
       // In all mode the reply is already visible, but its idle status is not confirmed.
       const dir = mode === "all" ? "antigravity" : "antigravity-cli";
       transcript(input + reply, dir);
-      const result = mode === "direct" ? wait(id) : wait(parent, "--children", mode);
+      const result = wait(...args);
       summary("", dir);
       expect(await result).toBe(0);
       expect(stdoutJson(ctx)).toMatchObject({
@@ -142,21 +145,98 @@ describe("wait with antigravity-cli transcripts", () => {
         latestReplyPreview: "first",
       });
     });
+
+    it(`waits for the current reply when the log ends with a previous turn (${mode})`, async () => {
+      const { ctx, wait, summary, transcript } = fixture();
+      summary("", "antigravity-cli", 4);
+      const file = transcript();
+      const result = wait(...args);
+      appendFileSync(file, next + second);
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, stepCount: 4, turn: 2 },
+        latestReplyPreview: "second",
+      });
+    });
   }
 
-  it("waits for a late summaries table when the file appears first", async () => {
-    const { instance, summary, transcript } = fixture();
+  it("waits for a late summaries table even if the file already exists", async () => {
+    const { instance, ctx, wait, summary, transcript } = fixture();
     writeFileSync(instance.summariesDbPath, "");
-    transcript();
-    const result = awaitSettledStatus({
-      paths: resolvePaths(instance.env),
-      conversationId: id,
-      reader: null,
-      store: null,
-      timeoutSec: 2,
+    transcript(input + reply, "antigravity");
+    const result = wait(id);
+    summary("", "antigravity");
+    expect(await result).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "first" });
+  });
+
+  for (const status of ["ERROR", "WAITING"]) {
+    it(`waits for recovery past a previous ${status} step`, async () => {
+      const { ctx, wait, summary, transcript } = fixture();
+      summary("", "antigravity-cli", 4);
+      const file = transcript(input + `{"step_index":1,"type":"GENERIC","status":"${status}"}\n`);
+      const result = wait(id);
+      appendFileSync(file, next + second);
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "second" });
     });
+  }
+
+  it("reports termination even if the log never catches up", async () => {
+    const { instance, ctx, wait, summary } = fixture();
     summary();
-    expect(await result).toMatchObject({ status: "done", timedOut: false });
+    const db = initSummariesDb(instance);
+    db.prepare("UPDATE conversation_summaries SET killed = 1 WHERE conversation_id = ?").run(id);
+    db.close();
+    expect(await wait(id)).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "error" });
+  });
+
+  it("identifies the unfinished child when all mode times out", async () => {
+    const { instance, ctx, summary, transcript } = fixture();
+    const pending = "78787878-7878-4878-8878-787878787878";
+    const store = StateStore.open(resolvePaths(instance.env).stateDbPath, { create: true });
+    store.registerConversation(pending, { parentId: parent });
+    store.commitDelivery(pending, store.beginDelivery(pending, 0));
+    store.close();
+    summary();
+    transcript();
+    const code = await runCli(
+      ["wait", parent, "--children", "all", "--timeout", "1", "--json"],
+      ctx,
+    );
+    expect(code).toBe(124);
+    expect(stdoutJson(ctx)).toMatchObject({
+      reason: "timeout",
+      target: { conversationId: pending, status: "working" },
+      latestReplyPreview: "",
+    });
+  });
+
+  it("reports the same child state that ended the wait", async () => {
+    const { ctx, wait, summary, transcript } = fixture();
+    summary();
+    transcript();
+    const original = SummariesReader.prototype.getConversation;
+    let reads = 0;
+    const changes = spyOn(SummariesReader.prototype, "getConversation").mockImplementation(
+      function (this: SummariesReader, key: string) {
+        const row = original.call(this, key);
+        if (row && key === id && ++reads > 1) row.status = "CASCADE_RUN_STATUS_RUNNING";
+        return row;
+      },
+    );
+    try {
+      expect(await wait(parent, "--children", "all")).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, status: "done" },
+        latestReplyPreview: "first",
+      });
+    } finally {
+      changes.mockRestore();
+    }
   });
 
   for (const destination of ["antigravity-cli", "antigravity"]) {
@@ -238,13 +318,30 @@ describe("wait with antigravity-cli transcripts", () => {
     expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("message");
   });
 
+  it("ignores old caller input when a summary gains its directory", async () => {
+    const { ctx, summary, transcript } = fixture();
+    summary("", "", 0);
+    transcript();
+    const result = runCli(["wait", id, "--children", "any", "--timeout", "1", "--json"], ctx);
+    summary();
+    expect(await result).toBe(124);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "timeout" });
+  });
+
+  it("wakes for the first caller input in a known sibling directory", async () => {
+    const { ctx, wait, summary, transcript } = fixture();
+    summary("", "antigravity-cli", 0);
+    const result = wait(id, "--children", "any");
+    transcript(input);
+    expect(await result).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "message" });
+  });
+
   it("reports the settled turn even when a later turn arrives before output", async () => {
     const { ctx, wait, summary, transcript } = fixture();
     summary();
     const file = transcript();
     const result = wait(id);
-    const second =
-      '{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"second"}\n';
     appendFileSync(file, next + second);
     expect(await result).toBe(0);
     expect(stdoutJson(ctx)).toMatchObject({
@@ -616,7 +713,7 @@ describe("wait command", () => {
         ),
         new Promise((resolve) => setTimeout(() => resolve("pending"), 6000)),
       ]);
-      expect(settled).not.toBe("pending");
+      expect(settled).toBe("rejected");
     } finally {
       writer.exec("ROLLBACK");
       writer.close();
