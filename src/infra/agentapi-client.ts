@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { assertUuid } from "../domain/validation";
-import { AgCliError } from "../types/protocol";
+import { AgCliError, UnconfirmedDeliveryError } from "../types/protocol";
 import { type DaemonCandidate, discoverDaemon, type HealthProbe } from "./daemon-discovery";
 
 const execFileAsync = promisify(execFile);
@@ -82,6 +82,55 @@ export class AgentApiClient {
       options.projectId,
       options.rpcTimeoutMs ?? 5000,
     );
+  }
+
+  // The App provides the endpoint and process context for Sidecar user messages.
+  // A separately discovered hub may be unrelated to that context.
+  static async connectForSend(options: {
+    antigravityDir: string;
+    agentapiBin: string;
+    baseEnv: NodeJS.ProcessEnv;
+    asUser: boolean;
+  }): Promise<Pick<AgentApiClient, "sendMessage">> {
+    if (!options.asUser || !options.baseEnv.ANTIGRAVITY_EXECUTABLE_DATA_DIR) {
+      return AgentApiClient.connect(options);
+    }
+    return {
+      async sendMessage(id, message, flags) {
+        assertUuid(id, "upstream");
+        const args = ["send-message", "--as-user"];
+        if (flags?.model) args.push("--model", flags.model);
+        args.push("--", id, message);
+        let payload: Record<string, unknown>;
+        try {
+          const { stdout } = await execFileAsync(options.agentapiBin, args, {
+            env: options.baseEnv,
+            timeout: 15_000,
+          });
+          payload = JSON.parse(stdout);
+        } catch {
+          // Never relay App diagnostics or retry with another identity.
+          throw new UnconfirmedDeliveryError();
+        }
+        if (!payload || typeof payload !== "object") throw new UnconfirmedDeliveryError();
+        const body = unwrapAgentapiResponse(payload, "sendMessage");
+        const { recipientId, conversationId, stepIndex } = body;
+        if (
+          typeof recipientId !== "string" ||
+          recipientId.toLowerCase() !== id.toLowerCase() ||
+          (conversationId !== undefined &&
+            (typeof conversationId !== "string" ||
+              conversationId.toLowerCase() !== id.toLowerCase())) ||
+          payload.error ||
+          body.error ||
+          payload.ok === false ||
+          body.ok === false
+        ) {
+          throw new UnconfirmedDeliveryError();
+        }
+        return { conversationId: id, ...(typeof stepIndex === "number" ? { stepIndex } : {}) };
+      },
+    };
   }
 
   private childEnv(projectIdOverride?: string): Record<string, string> {
