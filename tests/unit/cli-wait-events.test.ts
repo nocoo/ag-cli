@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type CliContext, runCli } from "../../src/cli/index";
@@ -67,25 +67,6 @@ async function preparedWorker(instance: Sandbox, mode?: string): Promise<string>
   return (JSON.parse(result.stdout) as { conversationId: string }).conversationId;
 }
 
-async function stageCliWorker(instance: Sandbox) {
-  const id = await preparedWorker(instance);
-  const db = initSummariesDb(instance);
-  db.prepare(
-    "UPDATE conversation_summaries SET source = 'CORTEX_TRAJECTORY_SOURCE_CLI' WHERE conversation_id = ?",
-  ).run(id);
-  db.close();
-  const staged = join(instance.root, "staged");
-  renameSync(join(instance.brainDir, id), staged);
-  return { id, staged };
-}
-
-function moveToCliBrain(instance: Sandbox, id: string, from = join(instance.brainDir, id)): string {
-  const brain = join(instance.root, "antigravity-cli", "brain");
-  mkdirSync(brain, { recursive: true });
-  renameSync(from, join(brain, id));
-  return join(brain, id, ".system_generated", "logs", "transcript.jsonl");
-}
-
 function registerOwner(instance: Sandbox, ownerId: string): void {
   const db = initSummariesDb(instance);
   db.prepare(
@@ -94,6 +75,129 @@ function registerOwner(instance: Sandbox, ownerId: string): void {
   ).run(ownerId, "owner");
   db.close();
 }
+
+describe("wait with antigravity-cli transcripts", () => {
+  const id = "34343434-3434-4434-8434-343434343434";
+  const parent = "56565656-5656-4656-8656-565656565656";
+  const input = '{"step_index":0,"type":"USER_INPUT","status":"DONE"}\n';
+  const reply = '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"first"}\n';
+  const next = '{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE"}\n';
+
+  function fixture() {
+    const instance = sandbox();
+    registerOwner(instance, parent);
+    const ctx = context(false, instance.env);
+    const wait = (...args: string[]) => runCli(["wait", ...args, "--timeout", "2", "--json"], ctx);
+    const summary = (source = "CORTEX_TRAJECTORY_SOURCE_CLI", dir = "", count = 2) => {
+      const db = initSummariesDb(instance);
+      db.prepare(
+        "INSERT OR REPLACE INTO conversation_summaries (conversation_id, parent_conversation_id, step_count, source, app_data_dir) VALUES (?, ?, ?, ?, ?)",
+      ).run(id, parent, count, source, dir);
+      db.close();
+    };
+    const transcript = (text = input + reply, dir = "antigravity-cli") => {
+      const logs = join(instance.root, dir, "brain", id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      const file = join(logs, "transcript.jsonl");
+      writeFileSync(file, text);
+      return file;
+    };
+    return { instance, ctx, wait, summary, transcript };
+  }
+
+  for (const mode of ["direct", "any", "all"]) {
+    it(`reads completed steps in the sibling directory (${mode})`, async () => {
+      const { ctx, wait, summary, transcript } = fixture();
+      summary("", "antigravity-cli");
+      transcript();
+      const args = mode === "direct" ? [id] : [parent, "--children", mode];
+      expect(await wait(...args)).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        timedOut: false,
+        target: { conversationId: id, status: "done", stepCount: 2 },
+        latestReplyPreview: "first",
+      });
+    });
+  }
+
+  for (const destination of ["antigravity-cli", "antigravity"]) {
+    it(`waits for a late ${destination} transcript`, async () => {
+      const { instance, ctx, wait, summary, transcript } = fixture();
+      summary();
+      if (destination === "antigravity") {
+        mkdirSync(join(instance.root, "antigravity-cli", "brain", id), { recursive: true });
+      }
+      const result = wait(id);
+      transcript(input + reply, destination);
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "first" });
+    });
+  }
+
+  for (const initial of ["absent", "incomplete"]) {
+    it(`finds a managed target whose summary starts ${initial}`, async () => {
+      const { instance, ctx, wait, summary, transcript } = fixture();
+      const store = StateStore.open(resolvePaths(instance.env).stateDbPath, { create: true });
+      store.registerConversation(id, { name: "worker" });
+      store.close();
+      if (initial === "incomplete") summary("");
+      transcript();
+      const result = wait("worker");
+      summary("", "antigravity-cli");
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "first" });
+    });
+  }
+
+  for (const initial of ["absent", "partial"]) {
+    it(`waits for an idle child's ${initial} log to catch up in all mode`, async () => {
+      const { ctx, wait, summary, transcript } = fixture();
+      summary();
+      if (initial === "partial") transcript(input);
+      const result = wait(parent, "--children", "all");
+      transcript();
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "first" });
+    });
+
+    it(`ignores old caller input when the starting log is ${initial}`, async () => {
+      const { ctx, summary, transcript } = fixture();
+      summary("", "antigravity-cli", 3);
+      if (initial === "partial") transcript(input);
+      const result = runCli(["wait", id, "--children", "any", "--timeout", "1", "--json"], ctx);
+      transcript(input + reply + next);
+      expect(await result).toBe(124);
+      expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("timeout");
+    });
+  }
+
+  it("wakes for new caller input", async () => {
+    const { ctx, wait, summary, transcript } = fixture();
+    summary();
+    const file = transcript();
+    const result = wait(id, "--children", "any");
+    appendFileSync(file, next);
+    expect(await result).toBe(0);
+    expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("message");
+  });
+
+  it("reports the settled turn even when a later turn arrives before output", async () => {
+    const { ctx, wait, summary, transcript } = fixture();
+    summary();
+    const file = transcript();
+    const result = wait(id);
+    const second =
+      '{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"second"}\n';
+    appendFileSync(file, next + second);
+    expect(await result).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({
+      reason: "done",
+      target: { stepCount: 2 },
+      latestReplyPreview: "first",
+    });
+  });
+});
 
 describe("wait command", () => {
   it("returns reason done for settled conversations", async () => {
@@ -119,62 +223,6 @@ describe("wait command", () => {
       latestReplyPreview: "Mock reply for: seed",
     });
     expect(typeof stdoutJson<{ durationMs: number }>(ctx).durationMs).toBe("number");
-  });
-
-  for (const mode of ["direct", "any", "all"]) {
-    it(`waits for a completed antigravity-cli transcript (${mode})`, async () => {
-      const instance = sandbox();
-      const owner = "34343434-3434-4434-8434-343434343434";
-      const child = await preparedWorker(instance);
-      registerOwner(instance, owner);
-      const db = initSummariesDb(instance);
-      db.prepare(
-        "UPDATE conversation_summaries SET parent_conversation_id = ?, app_data_dir = 'antigravity-cli' WHERE conversation_id = ?",
-      ).run(owner, child);
-      db.close();
-      moveToCliBrain(instance, child);
-
-      const ctx = context(false, instance.env);
-      const args = mode === "direct" ? [child] : [owner, "--children", mode];
-      expect(await runCli(["wait", ...args, "--timeout", "1", "--json"], ctx)).toBe(0);
-      expect(stdoutJson(ctx)).toMatchObject({
-        reason: "done",
-        timedOut: false,
-        target: { conversationId: child, status: "done" },
-        latestReplyPreview: "Mock reply for: seed",
-      });
-    });
-  }
-
-  for (const destination of ["antigravity-cli", "antigravity"]) {
-    it(`waits for a late ${destination} directory with a CLI summary`, async () => {
-      const instance = sandbox();
-      const { id, staged } = await stageCliWorker(instance);
-      const ctx = context(false, instance.env);
-      const wait = runCli(["wait", id, "--timeout", "2", "--json"], ctx);
-      await Bun.sleep(100);
-      if (destination === "antigravity-cli") {
-        moveToCliBrain(instance, id, staged);
-      } else {
-        renameSync(staged, join(instance.brainDir, id));
-      }
-      expect(await wait).toBe(0);
-      expect(stdoutJson(ctx)).toMatchObject({
-        reason: "done",
-        latestReplyPreview: "Mock reply for: seed",
-      });
-    });
-  }
-
-  it("ignores historical input from a late antigravity-cli caller transcript", async () => {
-    const instance = sandbox();
-    const { id, staged } = await stageCliWorker(instance);
-    const ctx = context(false, instance.env);
-    const wait = runCli(["wait", id, "--children", "any", "--timeout", "1", "--json"], ctx);
-    await Bun.sleep(100);
-    moveToCliBrain(instance, id, staged);
-    expect(await wait).toBe(124);
-    expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("timeout");
   });
 
   it("returns reason blocked for blocked conversations", async () => {
@@ -366,23 +414,6 @@ describe("wait command", () => {
     expect(code).toBe(0);
     expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("message");
   }, 10000);
-
-  it("waits for a new message in an antigravity-cli caller transcript", async () => {
-    const instance = sandbox();
-    const { id: owner, staged } = await stageCliWorker(instance);
-    const transcript = moveToCliBrain(instance, owner, staged);
-
-    const ctx = context(false, instance.env);
-    const wait = runCli(["wait", owner, "--children", "any", "--timeout", "2", "--json"], ctx);
-    await Bun.sleep(100);
-    expect(stdoutText(ctx)).toBe("");
-    appendFileSync(
-      transcript,
-      `${JSON.stringify({ step_index: 3, type: "USER_INPUT", status: "DONE", content: "new" })}\n`,
-    );
-    expect(await wait).toBe(0);
-    expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("message");
-  });
 
   it("waits for all children to leave working", async () => {
     const instance = sandbox();

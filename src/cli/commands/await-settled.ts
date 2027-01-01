@@ -3,9 +3,10 @@ import type { StateStore } from "../../infra/state-store";
 import type { ConversationSummaryRow, SummariesReader } from "../../infra/summaries-reader";
 import { TranscriptWatcher } from "../../infra/transcript-watcher";
 import type { ConversationStatus } from "../../types/protocol";
-import { countCompletedTurns, observeConversation } from "./registry";
+import { type ConversationObservation, countCompletedTurns, observeConversation } from "./registry";
 
 export interface SettleOutcome {
+  observation: ConversationObservation;
   status: ConversationStatus;
   timedOut: boolean;
   durationMs: number;
@@ -38,103 +39,56 @@ export async function awaitSettledStatus(options: {
   conversationId: string;
   timeoutSec: number;
 }): Promise<SettleOutcome> {
+  const { paths, reader, store, conversationId, timeoutSec } = options;
   const start = Date.now();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let onChange: (() => void) | undefined;
+  const watcher = createWaitWatcher(
+    paths,
+    conversationId,
+    reader?.getConversation(conversationId),
+    () => onChange?.(),
+  );
 
-  return new Promise<SettleOutcome>((resolve, reject) => {
-    let stopped = false;
-    let settled = false;
-    const watcher = createWaitWatcher(
-      options.paths,
-      options.conversationId,
-      options.reader?.getConversation(options.conversationId),
-      () => guarded(tick),
-    );
-
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const observation = () =>
-      observeConversation(
-        options.paths,
-        options.reader,
-        options.conversationId,
-        options.store,
-        watcher.currentSteps(),
-      );
-
-    const status = (): ConversationStatus => {
-      watcher.readNewSteps();
-      return observation().status;
-    };
-
-    const cleanup = (): void => {
-      stopped = true;
-      if (deadlineTimer !== undefined) {
-        clearTimeout(deadlineTimer);
-        deadlineTimer = undefined;
-      }
-      watcher.close();
-    };
-
-    const settle = (settleFn: () => void): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      settleFn();
-    };
-
-    const finish = (timedOut: boolean): void => {
-      if (stopped || settled) {
-        return;
-      }
-      cleanup();
-      try {
-        const fresh = observation();
-        if (fresh.status === "done" && options.store !== null) {
-          const turns = countCompletedTurns(fresh.turns);
-          const managed = options.store.findByConversationId(options.conversationId);
-          if (managed !== undefined && turns > managed.lastTurn) {
-            options.store.setLastTurn(options.conversationId, turns);
+  try {
+    return await new Promise<SettleOutcome>((resolve, reject) => {
+      const check = (deadline = false): void => {
+        try {
+          watcher.readNewSteps(reader);
+          const observation = observeConversation(
+            paths,
+            reader,
+            conversationId,
+            store,
+            watcher.currentSteps(),
+          );
+          const { status, managed, turns } = observation;
+          const timedOut = !SETTLED.has(status);
+          if (timedOut && !deadline) {
+            return;
           }
+          if (status === "done" && managed && store) {
+            const completed = countCompletedTurns(turns);
+            if (completed > managed.lastTurn) {
+              store.setLastTurn(conversationId, completed);
+            }
+          }
+          onChange = undefined;
+          resolve({ observation, status, timedOut, durationMs: Date.now() - start });
+        } catch (error) {
+          onChange = undefined;
+          reject(error);
         }
-        settle(() => resolve({ status: fresh.status, timedOut, durationMs: Date.now() - start }));
-      } catch (error) {
-        settle(() => reject(error));
+      };
+      onChange = check;
+      watcher.start();
+      if (timeoutSec > 0) {
+        deadlineTimer = setTimeout(() => check(true), timeoutSec * 1000);
       }
-    };
-
-    const fail = (error: unknown): void => {
-      if (settled) {
-        return;
-      }
-      if (!stopped) {
-        cleanup();
-      }
-      settle(() => reject(error));
-    };
-
-    const guarded = (action: () => void): void => {
-      try {
-        action();
-      } catch (error) {
-        fail(error);
-      }
-    };
-
-    const tick = (): void => {
-      if (!stopped && !settled && SETTLED.has(status())) {
-        finish(false);
-      }
-    };
-
-    watcher.start();
-    if (options.timeoutSec > 0) {
-      deadlineTimer = setTimeout(() => {
-        guarded(() => {
-          finish(!SETTLED.has(status()));
-        });
-      }, options.timeoutSec * 1000);
-    }
-    guarded(tick);
-  });
+      check();
+    });
+  } finally {
+    clearTimeout(deadlineTimer);
+    watcher.close();
+  }
 }

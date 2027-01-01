@@ -150,7 +150,9 @@ CREATE INDEX IF NOT EXISTS idx_labels_kv ON labels(key, value);
 - `ag-cli` **绝对禁止**向 `conversation_summaries.db` 或 `conversations/<id>.db` 执行任何 `INSERT`/`UPDATE`/`DELETE` 写入操作，以免破坏 Antigravity `language_server` 的内部事务锁或状态一致性。
 - **多 `app_data_dir` 与原生表支持（Antigravity 2.40.0）**：
   - `conversation_summaries` 包含 `source`（如 `CORTEX_TRAJECTORY_SOURCE_CLI`）与 `app_data_dir`（如 `antigravity`、`antigravity-cli`）；当会话主目录下不存在 `brain/<id>` 且 `app_data_dir` 为安全的单段兄弟目录名（`^[a-zA-Z0-9._-]+$`）时，自动回退读取 `dirname(antigravityDir)/<app_data_dir>/brain/<id>`。
-  - `wait` 与 `get`、`read` 使用相同的会话目录解析规则。`wait --children` 分别解析父会话和各子会话的日志目录，父会话的消息基线与后续监听使用同一份日志。若等待开始时尚无会话目录，监听器按相同顺序查找稍后创建的目录。父会话日志尚未出现时，按启动时摘要已记录的步数排除历史消息。摘要库和状态库的位置保持不变。
+  - `wait` 沿用 `get`、`read` 的目录优先级，分别查找每个会话的日志。若摘要或日志晚到，在找到日志文件前继续解析目录。摘要库和状态库的位置不变。单会话等待返回的状态、步数和回复预览取自同一次观测。
+  - `wait --children any` 只响应等待开始后新增的父会话消息。启动时取已读日志的最大步号与摘要已记录的最后步号中的较大值，避免把延迟同步的历史消息当作新消息。
+  - `wait --children all` 遇到空闲子会话时，若日志尚未同步到摘要记录的最后一步，继续等待日志。没有任何步骤的空闲子会话仍按原规则处理。
   - `annotations/<id>.pbtxt` 以只读方式解析 `archived: true` 标记，供 `ls` 默认隐藏归档会话。
   - `conversations_fts` 虚拟表由 `ag-cli search` 以只读 `PRAGMA query_only = ON` 查询（默认安全转义 FTS5 保留符号，支持 `bm25` 排序与 `snippet` 摘要）。
 

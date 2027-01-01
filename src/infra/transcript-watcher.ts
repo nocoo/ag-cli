@@ -14,7 +14,11 @@ import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 
 import { parseTranscriptText, type TranscriptStep } from "../domain/transcript-parser";
-import { type ConversationSummaryRow, resolveConversationDataDir } from "./summaries-reader";
+import {
+  type ConversationSummaryRow,
+  resolveConversationDataDir,
+  type SummariesReader,
+} from "./summaries-reader";
 
 export type WatchChangeSource = "transcript" | "summaries" | "state";
 
@@ -55,7 +59,7 @@ export class TranscriptWatcher {
   private readonly conversationId: string;
   private readonly debounceMs: number;
   private readonly fallbackMs: number;
-  private readonly summary: TranscriptWatcherOptions["summary"];
+  private summary: TranscriptWatcherOptions["summary"];
   private resolvedPaths?: TranscriptPaths;
   private readonly summariesDbPath: string | undefined;
   private readonly stateDbPath: string | undefined;
@@ -103,8 +107,8 @@ export class TranscriptWatcher {
       transcript: join(logs, "transcript.jsonl"),
       full: join(logs, "transcript_full.jsonl"),
     };
-    // A summary can arrive before either surface creates the conversation directory.
-    if (!this.summary || existsSync(conversation)) {
+    // An empty sibling directory does not establish where the transcript will appear.
+    if (existsSync(paths.transcript)) {
       this.resolvedPaths = paths;
     }
     return paths;
@@ -337,7 +341,10 @@ export class TranscriptWatcher {
     }
   }
 
-  readNewSteps(): TranscriptStep[] {
+  readNewSteps(reader?: SummariesReader | null): TranscriptStep[] {
+    if (!this.resolvedPaths && reader) {
+      this.summary = reader.getConversation(this.conversationId);
+    }
     const steps = this.readIncremental(
       this.paths.transcript,
       this.transcript,

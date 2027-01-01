@@ -73,7 +73,7 @@ export async function runWaitCommand(
       timeoutSec,
     });
     const reason = outcome.timedOut ? "timeout" : outcome.status;
-    const observation = observeConversation(paths, reader, resolved.conversationId, store);
+    const { observation } = outcome;
     emitWaitResult(
       context,
       flags.flags.has("json"),
@@ -154,21 +154,20 @@ function findChildren(
   const allManaged = store?.listManaged() ?? [];
   const managedById = new Map(allManaged.map((row) => [row.conversationId, row]));
   const added = new Set<string>();
-  const killed = new Set(
-    (reader?.listConversations() ?? [])
-      .filter((row) => row.killed === 1)
-      .map((row) => row.conversation_id),
+  const summaries = new Map(
+    (reader?.listConversations() ?? []).map((row) => [row.conversation_id, row]),
   );
   for (const row of allManaged) {
-    if (row.terminated === 1 || killed.has(row.conversationId)) {
+    const summary = summaries.get(row.conversationId);
+    if (row.terminated === 1 || summary?.killed === 1) {
       continue;
     }
     if (row.parentId === ownerId && !added.has(row.conversationId)) {
       added.add(row.conversationId);
-      children.push({ conversationId: row.conversationId });
+      children.push({ conversationId: row.conversationId, summary });
     }
   }
-  for (const row of reader?.listConversations() ?? []) {
+  for (const row of summaries.values()) {
     if (row.killed === 1 || added.has(row.conversation_id)) {
       continue;
     }
@@ -255,26 +254,26 @@ async function waitForChildren(options: {
   ): TranscriptWatcher => {
     const watcher = createWaitWatcher(options.paths, conversationId, summary, () => guarded(tick));
     watchers.set(conversationId, watcher);
-    // Freeze the caller baseline before startup. The first tick picks up intervening writes.
-    watcher.readNewSteps();
+    // The first tick picks up input arriving during watcher startup.
+    if (conversationId === options.ownerId) {
+      watcher.readNewSteps();
+    }
     watcher.start();
     return watcher;
   };
 
-  let caller: TranscriptWatcher;
-  let callerBaseline: number;
+  let caller: TranscriptWatcher | undefined;
+  let callerBaseline = -1;
   let children: ChildCandidate[];
   try {
-    const owner = options.reader?.getConversation(options.ownerId);
-    caller = watch(options.ownerId, owner);
-    const steps = caller.currentSteps();
-    callerBaseline = steps.length > 0 ? maxStepIndex(steps) : (owner?.step_count ?? 0) - 1;
+    if (options.mode === "any") {
+      const owner = options.reader?.getConversation(options.ownerId);
+      caller = watch(options.ownerId, owner);
+      callerBaseline = Math.max(maxStepIndex(caller.currentSteps()), (owner?.step_count ?? 0) - 1);
+    }
     children = findChildren(options.reader, options.store, options.ownerId);
     for (const child of children) {
-      watch(
-        child.conversationId,
-        child.summary ?? options.reader?.getConversation(child.conversationId),
-      );
+      watch(child.conversationId, child.summary);
     }
   } catch (error) {
     fail(error);
@@ -355,7 +354,7 @@ async function waitForChildren(options: {
   };
 
   const evaluate = (): { done: boolean; reason?: string; childId?: string } => {
-    if (options.mode === "any") {
+    if (caller) {
       for (const child of children) {
         if (SETTLED.has(observe(child.conversationId).status)) {
           return { done: true, reason: "settled", childId: child.conversationId };
@@ -372,7 +371,13 @@ async function waitForChildren(options: {
       }
       return { done: false };
     }
-    const allIdle = children.every((child) => observe(child.conversationId).status !== "working");
+    const allIdle = children.every((child) => {
+      const { status, summary, steps } = observe(child.conversationId);
+      if (status === "idle") {
+        return maxStepIndex(steps) + 1 >= (summary?.step_count ?? 0);
+      }
+      return status !== "working";
+    });
     return allIdle ? { done: true, reason: "settled" } : { done: false };
   };
 
@@ -387,7 +392,7 @@ async function waitForChildren(options: {
 
   tick = (): void => {
     for (const watcher of watchers.values()) {
-      watcher.readNewSteps();
+      watcher.readNewSteps(options.reader);
     }
     const outcome = evaluate();
     if (!outcome.done) {
