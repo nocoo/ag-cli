@@ -212,6 +212,7 @@ async function waitForChildren(options: {
   timeoutSec: number;
 }): Promise<WaitResult> {
   const start = Date.now();
+  let reader = options.reader;
   const watchers = new Map<string, TranscriptWatcher>();
   let settled = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -224,6 +225,7 @@ async function waitForChildren(options: {
       watcher.close();
     }
     watchers.clear();
+    if (!options.reader) reader?.close();
   };
   let resolvePromise: (result: WaitResult) => void = () => {};
   let rejectPromise: (error: unknown) => void = () => {};
@@ -263,15 +265,17 @@ async function waitForChildren(options: {
   };
 
   let caller: TranscriptWatcher | undefined;
-  let callerBaseline = -1;
+  let firstNewStep: number | undefined;
   let children: ChildCandidate[];
   try {
     if (options.mode === "any") {
-      const owner = options.reader?.getConversation(options.ownerId);
+      const owner = reader?.getConversation(options.ownerId);
       caller = watch(options.ownerId, owner);
-      callerBaseline = Math.max(maxStepIndex(caller.currentSteps()), (owner?.step_count ?? 0) - 1);
+      if (owner || caller.currentSteps().length > 0) {
+        firstNewStep = Math.max(maxStepIndex(caller.currentSteps()) + 1, owner?.step_count ?? 0);
+      }
     }
-    children = findChildren(options.reader, options.store, options.ownerId);
+    children = findChildren(reader, options.store, options.ownerId);
     for (const child of children) {
       watch(child.conversationId, child.summary);
     }
@@ -282,7 +286,7 @@ async function waitForChildren(options: {
   const observe = (conversationId: string) =>
     observeConversation(
       options.paths,
-      options.reader,
+      reader,
       conversationId,
       options.store,
       watchers.get(conversationId)?.currentSteps(),
@@ -361,9 +365,13 @@ async function waitForChildren(options: {
         }
       }
       const callerSteps = caller.currentSteps();
+      // A late summary can reveal a sibling transcript full of pre-wait messages.
+      if (firstNewStep === undefined && caller.siblingStepCount !== undefined) {
+        firstNewStep = Math.max(maxStepIndex(callerSteps) + 1, caller.siblingStepCount);
+      }
       const newInbound = callerSteps.some(
         (step) =>
-          step.step_index > callerBaseline &&
+          step.step_index >= (firstNewStep ?? 0) &&
           (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE"),
       );
       if (newInbound) {
@@ -372,9 +380,10 @@ async function waitForChildren(options: {
       return { done: false };
     }
     const allIdle = children.every((child) => {
-      const { status, summary, steps } = observe(child.conversationId);
+      const { status, summary, steps, watermarkStep } = observe(child.conversationId);
       if (status === "idle") {
-        return maxStepIndex(steps) + 1 >= (summary?.step_count ?? 0);
+        if (!summary) return watermarkStep < 0;
+        return maxStepIndex(steps) + 1 >= summary.step_count;
       }
       return status !== "working";
     });
@@ -391,8 +400,9 @@ async function waitForChildren(options: {
   };
 
   tick = (): void => {
+    reader ??= openSummariesReader(options.paths.summariesDbPath, { waitForTable: true });
     for (const watcher of watchers.values()) {
-      watcher.readNewSteps(options.reader);
+      watcher.readNewSteps(reader);
     }
     const outcome = evaluate();
     if (!outcome.done) {

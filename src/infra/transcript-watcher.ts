@@ -24,7 +24,7 @@ export type WatchChangeSource = "transcript" | "summaries" | "state";
 
 export interface TranscriptWatcherOptions {
   antigravityDir: string;
-  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir">;
+  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir" | "step_count">;
   conversationId: string;
   summariesDbPath?: string;
   stateDbPath?: string;
@@ -131,6 +131,13 @@ export class TranscriptWatcher {
 
   get generation(): number {
     return this.generationCount;
+  }
+
+  get siblingStepCount(): number | undefined {
+    if (!this.resolvedPaths || this.resolvedPaths.brain === join(this.antigravityDir, "brain")) {
+      return undefined;
+    }
+    return this.summary?.step_count;
   }
 
   start(): void {
@@ -298,7 +305,7 @@ export class TranscriptWatcher {
 
     const dataVersion = this.readDataVersion();
     if (dataVersion !== null) {
-      if (this.lastDataVersion !== null && dataVersion !== this.lastDataVersion) {
+      if (dataVersion !== this.lastDataVersion) {
         this.onChange("summaries");
         if (this.closed) {
           return;

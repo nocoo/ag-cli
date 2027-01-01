@@ -90,6 +90,7 @@ export async function runSendCommand(
 
     const watermarkStep = maxStepIndex(observation.steps) + 1;
     let ticket: DeliveryTicket | undefined;
+    let deliveredStep: number | undefined;
     try {
       const client = await AgentApiClient.connect({
         antigravityDir: paths.antigravityDir,
@@ -97,11 +98,12 @@ export async function runSendCommand(
         baseEnv: context.env,
       });
       ticket = store.beginDelivery(resolved.conversationId, watermarkStep);
-      await client.sendMessage(resolved.conversationId, message, {
+      const receipt = await client.sendMessage(resolved.conversationId, message, {
         title,
         asUser,
         model: trimmedModel,
       });
+      deliveredStep = receipt.stepIndex;
       store.commitDelivery(resolved.conversationId, ticket);
     } catch (error) {
       if (ticket !== undefined) {
@@ -130,6 +132,7 @@ export async function runSendCommand(
       const outcome = await awaitSettledStatus({
         paths,
         reader,
+        allowLateSummaries: deliveredStep === watermarkStep,
         store,
         conversationId: resolved.conversationId,
         timeoutSec,

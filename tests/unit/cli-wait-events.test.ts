@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { awaitSettledStatus } from "../../src/cli/commands/await-settled";
 import { type CliContext, runCli } from "../../src/cli/index";
 import { resolvePaths } from "../../src/infra/paths";
 import { StateStore } from "../../src/infra/state-store";
@@ -119,7 +120,44 @@ describe("wait with antigravity-cli transcripts", () => {
         latestReplyPreview: "first",
       });
     });
+
+    it(`follows a managed target when the summaries database appears late (${mode})`, async () => {
+      const { instance, ctx, wait, summary, transcript } = fixture();
+      rmSync(instance.summariesDbPath);
+      const store = StateStore.open(resolvePaths(instance.env).stateDbPath, { create: true });
+      store.registerConversation(parent, {});
+      store.registerConversation(id, { parentId: parent });
+      store.commitDelivery(id, store.beginDelivery(id, 0));
+      store.close();
+
+      // In all mode the reply is already visible, but its idle status is not confirmed.
+      const dir = mode === "all" ? "antigravity" : "antigravity-cli";
+      transcript(input + reply, dir);
+      const result = mode === "direct" ? wait(id) : wait(parent, "--children", mode);
+      summary("", dir);
+      expect(await result).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, status: "done" },
+        latestReplyPreview: "first",
+      });
+    });
   }
+
+  it("waits for a late summaries table when the file appears first", async () => {
+    const { instance, summary, transcript } = fixture();
+    writeFileSync(instance.summariesDbPath, "");
+    transcript();
+    const result = awaitSettledStatus({
+      paths: resolvePaths(instance.env),
+      conversationId: id,
+      reader: null,
+      store: null,
+      timeoutSec: 2,
+    });
+    summary();
+    expect(await result).toMatchObject({ status: "done", timedOut: false });
+  });
 
   for (const destination of ["antigravity-cli", "antigravity"]) {
     it(`waits for a late ${destination} transcript`, async () => {
@@ -169,6 +207,24 @@ describe("wait with antigravity-cli transcripts", () => {
       transcript(input + reply + next);
       expect(await result).toBe(124);
       expect(stdoutJson<{ reason: string }>(ctx).reason).toBe("timeout");
+    });
+  }
+
+  for (const dir of ["antigravity-cli", "antigravity"]) {
+    it(`handles caller input in ${dir} with a late summaries database`, async () => {
+      const { instance, ctx, summary, transcript } = fixture();
+      rmSync(instance.summariesDbPath);
+      const store = StateStore.open(resolvePaths(instance.env).stateDbPath, { create: true });
+      store.registerConversation(id, {});
+      store.close();
+      const sibling = dir === "antigravity-cli";
+      if (sibling) transcript();
+      const result = runCli(["wait", id, "--children", "any", "--timeout", "1", "--json"], ctx);
+      if (!sibling) transcript(input, dir);
+      // The late summary may lag the sibling log or already include a new primary input.
+      summary("", dir, sibling ? 0 : 1);
+      expect(await result).toBe(sibling ? 124 : 0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: sibling ? "timeout" : "message" });
     });
   }
 
@@ -538,7 +594,6 @@ describe("wait command", () => {
     store.registerConversation(conversationId, { name: "locked" });
     store.close();
 
-    const { awaitSettledStatus } = await import("../../src/cli/commands/await-settled");
     const { openSummariesReader } = await import("../../src/infra/summaries-reader");
     const { DatabaseSync } = await import("node:sqlite");
 

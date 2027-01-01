@@ -81,14 +81,25 @@ function toRow(raw: RawRow): ConversationSummaryRow {
 export class SummariesReader {
   private constructor(private readonly db: DatabaseSync) {}
 
-  static open(dbPath: string): SummariesReader | null {
+  static open(dbPath: string, options?: { waitForTable: boolean }): SummariesReader | null {
     if (!existsSync(dbPath)) {
       return null;
     }
     const db = new DatabaseSync(dbPath);
-    db.exec("PRAGMA query_only = ON;");
-    db.exec("PRAGMA busy_timeout = 3000;");
-    return new SummariesReader(db);
+    try {
+      db.exec("PRAGMA query_only = ON;");
+      db.exec("PRAGMA busy_timeout = 3000;");
+      const reader = new SummariesReader(db);
+      // A new file can be visible before the schema transaction commits.
+      if (!options?.waitForTable || reader.hasTable("conversation_summaries")) {
+        return reader;
+      }
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    db.close();
+    return null;
   }
 
   listConversations(): ConversationSummaryRow[] {
@@ -112,13 +123,14 @@ export class SummariesReader {
     return row?.query_only === 1;
   }
 
+  private hasTable(name: string): boolean {
+    return !!this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name);
+  }
+
   hasSearchIndex(): boolean {
-    const row = this.db
-      .prepare(
-        "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'conversations_fts'",
-      )
-      .get() as { ok?: number } | undefined;
-    return row?.ok === 1;
+    return this.hasTable("conversations_fts");
   }
 
   searchConversations(options: {
@@ -196,9 +208,7 @@ export class SummariesReader {
   }
 }
 
-export function openSummariesReader(dbPath: string): SummariesReader | null {
-  return SummariesReader.open(dbPath);
-}
+export const openSummariesReader = SummariesReader.open;
 
 const SAFE_DIR_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
 const ARCHIVED_PBTXT_RE = /\barchived\s*:\s*true\b/;

@@ -218,11 +218,13 @@ export async function runRunCommand(
         );
         const watermarkStep = prevMax + 1;
         const ticket = store.beginDelivery(existing.conversationId, watermarkStep);
+        let deliveredStep: number | undefined;
         try {
-          await client.sendMessage(existing.conversationId, message, {
+          const receipt = await client.sendMessage(existing.conversationId, message, {
             title: flags.values.get("title"),
             projectId: existing.projectId ?? projectId ?? undefined,
           });
+          deliveredStep = receipt.stepIndex;
           store.commitDelivery(existing.conversationId, ticket);
         } catch (error) {
           store.rollbackDelivery(existing.conversationId, ticket);
@@ -236,6 +238,7 @@ export async function runRunCommand(
           context,
           paths,
           reader,
+          deliveredStep,
           store,
           timeoutSec,
           summary: {
@@ -330,6 +333,7 @@ async function finishRun(options: {
   context: { env: Record<string, string | undefined>; stdout: StreamLike; stderr: StreamLike };
   paths: ReturnType<typeof resolvePaths>;
   reader: ReturnType<typeof openSummariesReader>;
+  deliveredStep?: number;
   store: StateStore;
   timeoutSec: number;
   summary: RunSummary;
@@ -342,6 +346,7 @@ async function finishRun(options: {
     const outcome = await awaitSettledStatus({
       paths,
       reader,
+      allowLateSummaries: !summary.reused || options.deliveredStep === summary.watermarkStep,
       store,
       conversationId: summary.conversationId,
       timeoutSec,

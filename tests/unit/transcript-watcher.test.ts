@@ -258,6 +258,26 @@ describe("fallback stat and data_version checks", () => {
     watcher.close();
   });
 
+  it("detects a late summaries database without a filesystem notification", async () => {
+    const instance = sandbox();
+    const sources: WatchChangeSource[] = [];
+    const watcher = new TranscriptWatcher({
+      antigravityDir: instance.antigravityDir,
+      conversationId: CONVERSATION,
+      summariesDbPath: instance.summariesDbPath,
+      debounceMs: 10_000,
+      fallbackMs: 40,
+      onChange: (source) => sources.push(source),
+    });
+    watcher.start();
+    try {
+      initSummariesDb(instance).close();
+      await waitFor(() => sources.includes("summaries"));
+    } finally {
+      watcher.close();
+    }
+  });
+
   it("ignores unreadable summaries databases", async () => {
     const instance = sandbox();
     const { writeFileSync: write } = await import("node:fs");

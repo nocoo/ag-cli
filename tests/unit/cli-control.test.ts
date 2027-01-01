@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type CliContext, runCli } from "../../src/cli/index";
+import { AgentApiClient } from "../../src/infra/agentapi-client";
 import { StateStore } from "../../src/infra/state-store";
 import {
   createSandbox,
@@ -60,7 +61,7 @@ async function prepared(
   statusCodes: Record<string, number> = {},
 ): Promise<{ instance: Sandbox; server: MockLanguageServer }> {
   const instance = sandbox();
-  initSummariesDb(instance);
+  initSummariesDb(instance).close();
   writeMockAgentapi(instance);
   const server = await startMockLanguageServer({ responses, statusCodes });
   servers.push(server);
@@ -843,6 +844,63 @@ describe("run command", () => {
     expect(text).toContain("sync-run");
     expect(text).toContain("done");
   });
+
+  it("finishes a synchronous run when agentapi creates the summaries database", async () => {
+    const { instance } = await prepared();
+    rmSync(instance.summariesDbPath);
+    const ctx = context(false, instance.env);
+    expect(await runCli(["run", "--json", "--timeout", "2", "first task"], ctx)).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ status: "done" });
+  });
+
+  for (const [command, stepIndex, expected] of [
+    ["send", undefined, 124],
+    ["reuse", 4, 124],
+    ["send", 2, 0],
+    ["reuse", 2, 0],
+  ] as const) {
+    it(`checks the dispatch step before using a late summaries database (${command}, ${stepIndex})`, async () => {
+      const { instance } = await prepared();
+      rmSync(instance.summariesDbPath);
+      const id = "33333333-3333-4333-8333-333333333333";
+      const store = StateStore.open(join(instance.agCliHome, "state.db"), { create: true });
+      store.registerConversation(id, { name: "worker" });
+      store.close();
+      const dir = stepIndex === undefined ? "antigravity-cli" : "antigravity";
+      const logs = join(instance.root, dir, "brain", id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      const file = join(logs, "transcript.jsonl");
+      const turn = (index: number) =>
+        `{"step_index":${index},"type":"USER_INPUT","status":"DONE"}\n` +
+        `{"step_index":${index + 1},"type":"PLANNER_RESPONSE","status":"DONE"}\n`;
+      writeFileSync(file, turn(0));
+      const ack = spyOn(AgentApiClient.prototype, "sendMessage").mockImplementationOnce(
+        async () => {
+          // The second visible turn may also predate the acknowledged dispatch.
+          writeFileSync(file, turn(0) + turn(2));
+          const db = initSummariesDb(instance);
+          db.prepare(
+            "INSERT INTO conversation_summaries (conversation_id, step_count, app_data_dir) VALUES (?, 4, ?)",
+          ).run(id, dir);
+          db.close();
+          return { conversationId: id, stepIndex };
+        },
+      );
+      try {
+        const ctx = context(false, instance.env);
+        const args = command === "send" ? ["send", "--wait"] : ["run", "--reuse", "--name"];
+        expect(await runCli([...args, "worker", "--json", "--timeout", "1", "new"], ctx)).toBe(
+          expected,
+        );
+        expect(ack).toHaveBeenCalledTimes(1);
+        expect(stdoutJson(ctx)).toMatchObject(
+          expected === 0 ? { status: "done" } : { reason: "timeout" },
+        );
+      } finally {
+        ack.mockRestore();
+      }
+    });
+  }
 
   it("returns exit 124 when the synchronous wait times out", async () => {
     const { instance } = await prepared();
