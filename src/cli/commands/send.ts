@@ -53,7 +53,7 @@ export async function runSendCommand(
 
   const paths = resolvePaths(context.env);
   const store = StateStore.open(paths.stateDbPath, { create: true });
-  const reader = openSummariesReader(paths.summariesDbPath);
+  const reader = openSummariesReader(paths.summariesDbPath, { waitForTable: true });
   try {
     const resolved = resolveTarget(target, buildTargetRegistry(paths, reader, store), {
       callerId: currentCallerId(context.env),

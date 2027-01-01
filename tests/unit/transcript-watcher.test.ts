@@ -291,13 +291,13 @@ describe("fallback stat and data_version checks", () => {
     expect(watcher.readNewSteps()).toEqual([]);
   });
 
-  it("tolerates a missing summaries database", async () => {
+  it("picks up a newly created summaries database through the fallback timer", async () => {
     const instance = sandbox();
     const sources: WatchChangeSource[] = [];
     const watcher = new TranscriptWatcher({
       antigravityDir: instance.antigravityDir,
       conversationId: CONVERSATION,
-      summariesDbPath: join(instance.antigravityDir, "missing.db"),
+      summariesDbPath: instance.summariesDbPath,
       debounceMs: 10_000,
       fallbackMs: 30,
       onChange: (source) => {
@@ -305,9 +305,13 @@ describe("fallback stat and data_version checks", () => {
       },
     });
     watcher.start();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(sources).toEqual([]);
-    watcher.close();
+    try {
+      expect(sources).toEqual([]);
+      initSummariesDb(instance).close();
+      await waitFor(() => sources.includes("summaries"));
+    } finally {
+      watcher.close();
+    }
   });
 });
 
@@ -692,6 +696,30 @@ describe("in-place rewrite detection (review F12)", () => {
     expect(fresh).toHaveLength(1);
     expect(fresh[0]?.step_index).toBe(1);
     expect(watcher.currentSteps()).toHaveLength(2);
+    watcher.close();
+  });
+
+  it("preserves split UTF-8 in transcript and full transcript fast appends", () => {
+    const instance = sandbox();
+    mkdirSync(logsDir(instance), { recursive: true });
+    const watcher = new TranscriptWatcher({
+      antigravityDir: instance.antigravityDir,
+      conversationId: CONVERSATION,
+      onChange: () => {},
+    });
+    for (const [path, read] of [
+      [transcriptPath(instance), () => watcher.readNewSteps()],
+      [join(logsDir(instance), "transcript_full.jsonl"), () => watcher.readNewFullSteps()],
+    ] as const) {
+      writeFileSync(path, step(0, { content: "x".repeat(8192) }));
+      expect(read()).toHaveLength(1);
+      const data = Buffer.from(step(1, { content: "前🙂後" }));
+      const split = data.indexOf(Buffer.from("🙂")) + 2;
+      appendFileSync(path, data.subarray(0, split));
+      expect(read()).toEqual([]);
+      appendFileSync(path, data.subarray(split));
+      expect(read()).toMatchObject([{ content: "前🙂後" }]);
+    }
     watcher.close();
   });
 

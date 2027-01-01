@@ -76,6 +76,137 @@ function registerOwner(instance: Sandbox, ownerId: string): void {
   db.close();
 }
 
+describe("wait with delayed native state", () => {
+  const id = "34343434-3434-4434-8434-343434343434";
+  const parent = "56565656-5656-4656-8656-565656565656";
+  const input = '{"step_index":0,"type":"USER_INPUT","status":"DONE"}\n';
+  const reply = '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"first"}\n';
+  const next = '{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE"}\n';
+  const second = '{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"second"}\n';
+
+  function fixture() {
+    const instance = sandbox();
+    const ctx = context(false, instance.env);
+    const wait = (...args: string[]) => runCli(["wait", ...args, "--timeout", "2", "--json"], ctx);
+    const summary = (dir = "", count = 2, killed = 0) => {
+      const db = initSummariesDb(instance);
+      db.prepare(
+        "INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, step_count, app_data_dir, killed) VALUES (?, ?, ?, ?, ?)",
+      ).run(id, parent, count, dir, killed);
+      db.close();
+    };
+    const transcript = (text = input + reply, dir = "antigravity") => {
+      const logs = join(instance.root, dir, "brain", id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      const file = join(logs, "transcript.jsonl");
+      writeFileSync(file, text);
+      return file;
+    };
+    const register = (watermark?: number) => {
+      const store = StateStore.open(resolvePaths(instance.env).stateDbPath, { create: true });
+      store.registerConversation(parent, {});
+      store.registerConversation(id, { parentId: parent });
+      if (watermark !== undefined) {
+        store.commitDelivery(id, store.beginDelivery(id, watermark));
+      }
+      store.close();
+    };
+    return { instance, ctx, wait, register, summary, transcript };
+  }
+
+  for (const mode of ["direct", "any", "all"]) {
+    const args = mode === "direct" ? [id] : [parent, "--children", mode];
+
+    it(`reads an existing sibling transcript (${mode})`, async () => {
+      const { instance, ctx, wait, summary, transcript } = fixture();
+      registerOwner(instance, parent);
+      summary("antigravity-cli");
+      transcript(input + reply, "antigravity-cli");
+      expect(await wait(...args)).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, status: "done", stepCount: 2 },
+        latestReplyPreview: "first",
+      });
+    });
+
+    it(`waits for transcript history through the current native summary (${mode})`, async () => {
+      const { instance, ctx, wait, summary, transcript } = fixture();
+      registerOwner(instance, parent);
+      summary("", 4);
+      const path = transcript();
+      const pending = wait(...args);
+      appendFileSync(path, next + second);
+      expect(await pending).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, status: "done", stepCount: 4, turn: 2 },
+        latestReplyPreview: "second",
+      });
+    });
+
+    it(`picks up the late native database for a known target (${mode})`, async () => {
+      const { ctx, wait, register, summary, transcript } = fixture();
+      register(0);
+      transcript();
+      const pending = wait(...args);
+      summary();
+      expect(await pending).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({
+        reason: "done",
+        target: { conversationId: id, status: "done" },
+        latestReplyPreview: "first",
+      });
+    });
+  }
+
+  it("waits for a late native table when the database file already exists", async () => {
+    const { instance, ctx, wait, summary, transcript } = fixture();
+    writeFileSync(instance.summariesDbPath, "");
+    transcript();
+    const pending = wait(id);
+    summary();
+    expect(await pending).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "first" });
+  });
+
+  for (const status of ["WAITING", "ERROR"]) {
+    it(`holds an earlier ${status} behind the delivery watermark`, async () => {
+      const { ctx, wait, register, summary, transcript } = fixture();
+      register(2);
+      summary();
+      const path = transcript(input + `{"step_index":1,"type":"GENERIC","status":"${status}"}\n`);
+      const pending = wait(id);
+      appendFileSync(path, next + second);
+      expect(await pending).toBe(0);
+      expect(stdoutJson(ctx)).toMatchObject({ reason: "done", latestReplyPreview: "second" });
+    });
+  }
+
+  it("reports a native termination with incomplete history", async () => {
+    const { ctx, wait, summary } = fixture();
+    summary("", 4, 1);
+    expect(await wait(id)).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "error", target: { status: "error" } });
+  });
+
+  it("ignores the caller history first revealed by late sibling metadata", async () => {
+    const { ctx, wait, register, summary, transcript } = fixture();
+    register();
+    const path = transcript(input + reply, "antigravity-cli");
+    const pending = wait(id, "--children", "any");
+    summary("antigravity-cli", 4);
+    const stillWaiting = () => Promise.race([pending, Bun.sleep(550).then(() => "waiting")]);
+    expect(await stillWaiting()).toBe("waiting");
+    appendFileSync(path, next + second);
+    expect(await stillWaiting()).toBe("waiting");
+    expect(stdoutText(ctx)).toBe("");
+    appendFileSync(path, '{"step_index":4,"type":"SYSTEM_MESSAGE","status":"DONE"}\n');
+    expect(await pending).toBe(0);
+    expect(stdoutJson(ctx)).toMatchObject({ reason: "message" });
+  });
+});
+
 describe("wait command", () => {
   it("returns reason done for settled conversations", async () => {
     const instance = sandbox();

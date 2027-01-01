@@ -5,6 +5,7 @@ import { StateStore } from "../../infra/state-store";
 import {
   type ConversationSummaryRow,
   openSummariesReader,
+  resolveConversationDataDir,
   type SummariesReader,
 } from "../../infra/summaries-reader";
 import { TranscriptWatcher } from "../../infra/transcript-watcher";
@@ -12,11 +13,11 @@ import type { ConversationStatus } from "../../types/protocol";
 import { AgCliError } from "../../types/protocol";
 import { emitJson, emitText, resolveMode, type StreamLike } from "../format";
 import { parseCommandFlags } from "../index";
-import { awaitSettledStatus } from "./await-settled";
+import { awaitSettledStatus, withCurrentWaitStatus } from "./await-settled";
 import {
   buildTargetRegistry,
+  type ConversationObservation,
   currentCallerId,
-  loadTranscriptSteps,
   observeConversation,
 } from "./registry";
 
@@ -38,7 +39,7 @@ export async function runWaitCommand(
   const timeoutSec = parseTimeout(flags.values.get("timeout"));
 
   const paths = resolvePaths(context.env);
-  const reader = openSummariesReader(paths.summariesDbPath);
+  const reader = openSummariesReader(paths.summariesDbPath, { waitForTable: true });
   const store = StateStore.open(paths.stateDbPath);
   try {
     const callerId = currentCallerId(context.env);
@@ -78,7 +79,7 @@ export async function runWaitCommand(
       timeoutSec,
     });
     const reason = outcome.timedOut ? "timeout" : outcome.status;
-    const observation = observeConversation(paths, reader, resolved.conversationId, store);
+    const { observation } = outcome;
     emitWaitResult(
       context,
       flags.flags.has("json"),
@@ -159,21 +160,20 @@ function findChildren(
   const allManaged = store?.listManaged() ?? [];
   const managedById = new Map(allManaged.map((row) => [row.conversationId, row]));
   const added = new Set<string>();
-  const killed = new Set(
-    (reader?.listConversations() ?? [])
-      .filter((row) => row.killed === 1)
-      .map((row) => row.conversation_id),
+  const summaries = new Map(
+    (reader?.listConversations() ?? []).map((row) => [row.conversation_id, row]),
   );
   for (const row of allManaged) {
-    if (row.terminated === 1 || killed.has(row.conversationId)) {
+    const summary = summaries.get(row.conversationId);
+    if (row.terminated === 1 || summary?.killed === 1) {
       continue;
     }
     if (row.parentId === ownerId && !added.has(row.conversationId)) {
       added.add(row.conversationId);
-      children.push({ conversationId: row.conversationId });
+      children.push({ conversationId: row.conversationId, summary });
     }
   }
-  for (const row of reader?.listConversations() ?? []) {
+  for (const row of summaries.values()) {
     if (row.killed === 1 || added.has(row.conversation_id)) {
       continue;
     }
@@ -218,6 +218,7 @@ async function waitForChildren(options: {
   timeoutSec: number;
 }): Promise<WaitResult> {
   const start = Date.now();
+  let reader = options.reader;
   const watchers = new Map<string, TranscriptWatcher>();
   let settled = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -230,6 +231,9 @@ async function waitForChildren(options: {
       watcher.close();
     }
     watchers.clear();
+    if (options.reader === null) {
+      reader?.close();
+    }
   };
   let resolvePromise: (result: WaitResult) => void = () => {};
   let rejectPromise: (error: unknown) => void = () => {};
@@ -253,42 +257,61 @@ async function waitForChildren(options: {
     }
   };
 
-  let tick: () => void = () => {};
-  let callerBaseline = -1;
+  let tick = (_deadline?: boolean): void => {};
+  let caller: TranscriptWatcher | undefined;
+  let ownerSummary: ConversationSummaryRow | undefined;
+  let firstNewStep = 0;
+  let callerLocated = false;
   let children: ChildCandidate[] = [];
+  const watch = (conversationId: string, summary?: ConversationSummaryRow): TranscriptWatcher => {
+    const watcher = new TranscriptWatcher({
+      antigravityDir: options.paths.antigravityDir,
+      conversationId,
+      summary,
+      summariesDbPath: options.paths.summariesDbPath,
+      stateDbPath: options.paths.stateDbPath,
+      debounceMs: 20,
+      fallbackMs: 500,
+      onChange: () => guarded(tick),
+    });
+    watchers.set(conversationId, watcher);
+    return watcher;
+  };
+
   try {
-    callerBaseline = maxStepIndex(
-      loadTranscriptSteps(options.paths.antigravityDir, options.ownerId),
-    );
-    children = findChildren(options.reader, options.store, options.ownerId);
-    const trackedIds = [options.ownerId, ...children.map((child) => child.conversationId)];
-    for (const conversationId of trackedIds) {
-      const watcher = new TranscriptWatcher({
-        antigravityDir: options.paths.antigravityDir,
-        conversationId,
-        summariesDbPath: options.paths.summariesDbPath,
-        stateDbPath: options.paths.stateDbPath,
-        debounceMs: 20,
-        fallbackMs: 500,
-        onChange: () => {
-          guarded(tick);
-        },
-      });
-      watchers.set(conversationId, watcher);
+    // Keep an owner watcher for database changes even when no child has a log yet.
+    ownerSummary = reader?.getConversation(options.ownerId);
+    const ownerWatcher = watch(options.ownerId, ownerSummary);
+    if (options.mode === "any") {
+      caller = ownerWatcher;
+      caller.readNewSteps();
+      callerLocated = caller.dataDir !== undefined;
+      firstNewStep = Math.max(
+        maxStepIndex(caller.currentSteps()) + 1,
+        ownerSummary?.step_count ?? 0,
+      );
+    }
+    children = findChildren(reader, options.store, options.ownerId);
+    for (const child of children) {
+      watch(child.conversationId, child.summary);
+    }
+    for (const watcher of watchers.values()) {
       watcher.start();
-      watcher.readNewSteps();
     }
   } catch (error) {
     fail(error);
     return promise;
   }
-  const observe = (conversationId: string) =>
-    observeConversation(
-      options.paths,
-      options.reader,
-      conversationId,
-      options.store,
-      watchers.get(conversationId)?.currentSteps(),
+
+  const observe = (conversationId: string): ConversationObservation =>
+    withCurrentWaitStatus(
+      observeConversation(
+        options.paths,
+        reader,
+        conversationId,
+        options.store,
+        watchers.get(conversationId)?.currentSteps(),
+      ),
     );
 
   const childSummaries = () =>
@@ -308,8 +331,10 @@ async function waitForChildren(options: {
       };
     });
 
-  const summarize = (): WaitResult => {
-    const observed = childSummaries();
+  const isPending = ({ status, summary, watermarkStep }: ConversationObservation): boolean =>
+    status === "working" || (status === "idle" && summary === undefined && watermarkStep >= 0);
+
+  const summarize = (observed: ReturnType<typeof childSummaries>): WaitResult => {
     let decided: WaitResult["target"];
     if (options.mode === "any") {
       const settled = observed.find((child) => SETTLED.has(child.observation.status));
@@ -333,6 +358,7 @@ async function waitForChildren(options: {
       };
     }
     const priority =
+      observed.find(({ observation }) => isPending(observation)) ??
       observed.find((child) => child.observation.status === "error") ??
       observed.find((child) => child.observation.status === "blocked") ??
       observed[observed.length - 1];
@@ -356,17 +382,34 @@ async function waitForChildren(options: {
     };
   };
 
-  const evaluate = (): { done: boolean; reason?: string; childId?: string } => {
-    if (options.mode === "any") {
-      for (const child of children) {
-        if (SETTLED.has(observe(child.conversationId).status)) {
-          return { done: true, reason: "settled", childId: child.conversationId };
+  const evaluate = (
+    observed: ReturnType<typeof childSummaries>,
+  ): { done: boolean; reason?: string; childId?: string } => {
+    if (caller) {
+      const settled = observed.find((child) => SETTLED.has(child.observation.status));
+      if (settled) {
+        return { done: true, reason: "settled", childId: settled.entry.conversationId };
+      }
+      const callerSteps = caller.currentSteps();
+      if (!callerLocated && caller.dataDir !== undefined) {
+        callerLocated = true;
+        const originalDir = resolveConversationDataDir(
+          options.paths.antigravityDir,
+          options.ownerId,
+          ownerSummary,
+        );
+        // A newly disclosed sibling can contain input from before this wait.
+        if (caller.dataDir !== originalDir) {
+          firstNewStep = Math.max(
+            firstNewStep,
+            maxStepIndex(callerSteps) + 1,
+            reader?.getConversation(options.ownerId)?.step_count ?? 0,
+          );
         }
       }
-      const callerSteps = (watchers.get(options.ownerId) as TranscriptWatcher).currentSteps();
       const newInbound = callerSteps.some(
         (step) =>
-          step.step_index > callerBaseline &&
+          step.step_index >= firstNewStep &&
           (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE"),
       );
       if (newInbound) {
@@ -374,7 +417,7 @@ async function waitForChildren(options: {
       }
       return { done: false };
     }
-    const allIdle = children.every((child) => observe(child.conversationId).status !== "working");
+    const allIdle = observed.every(({ observation }) => !isPending(observation));
     return allIdle ? { done: true, reason: "settled" } : { done: false };
   };
 
@@ -387,15 +430,20 @@ async function waitForChildren(options: {
     resolvePromise(result);
   };
 
-  tick = (): void => {
+  tick = (deadline = false): void => {
+    reader ??= openSummariesReader(options.paths.summariesDbPath, { waitForTable: true });
     for (const watcher of watchers.values()) {
-      watcher.readNewSteps();
+      watcher.readNewSteps(reader);
     }
-    const outcome = evaluate();
+    const observed = childSummaries();
+    const outcome = evaluate(observed);
     if (!outcome.done) {
+      if (deadline) {
+        finish(summarize(observed));
+      }
       return;
     }
-    const summary = summarize();
+    const summary = summarize(observed);
     if (outcome.reason === "message") {
       finish({ ...summary, reason: "message", timedOut: false });
       return;
@@ -414,12 +462,7 @@ async function waitForChildren(options: {
 
   if (options.timeoutSec > 0) {
     deadlineTimer = setTimeout(() => {
-      guarded(() => {
-        tick();
-        if (!settled) {
-          finish(summarize());
-        }
-      });
+      guarded(() => tick(true));
     }, options.timeoutSec * 1000);
   }
   guarded(tick);

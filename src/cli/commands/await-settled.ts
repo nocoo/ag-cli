@@ -1,17 +1,31 @@
+import { maxStepIndex } from "../../domain/transcript-parser";
 import type { ResolvedPaths } from "../../infra/paths";
 import type { StateStore } from "../../infra/state-store";
-import type { SummariesReader } from "../../infra/summaries-reader";
+import { openSummariesReader, type SummariesReader } from "../../infra/summaries-reader";
 import { TranscriptWatcher } from "../../infra/transcript-watcher";
 import type { ConversationStatus } from "../../types/protocol";
-import { countCompletedTurns, observeConversation } from "./registry";
+import { type ConversationObservation, countCompletedTurns, observeConversation } from "./registry";
 
 export interface SettleOutcome {
   status: ConversationStatus;
   timedOut: boolean;
   durationMs: number;
+  observation: ConversationObservation;
 }
 
 const SETTLED = new Set<ConversationStatus>(["done", "blocked", "error"]);
+
+export function withCurrentWaitStatus(
+  observation: ConversationObservation,
+): ConversationObservation {
+  const { managed, summary, steps, watermarkStep } = observation;
+  if (managed?.terminated === 1 || summary?.killed === 1) {
+    return observation;
+  }
+  // A terminal step can belong to an older turn when a source is delayed.
+  const expected = Math.max(watermarkStep, (summary?.step_count ?? 0) - 1);
+  return maxStepIndex(steps) < expected ? { ...observation, status: "working" } : observation;
+}
 
 export async function awaitSettledStatus(options: {
   paths: ResolvedPaths;
@@ -21,107 +35,69 @@ export async function awaitSettledStatus(options: {
   timeoutSec: number;
 }): Promise<SettleOutcome> {
   const start = Date.now();
+  let reader = options.reader;
+  let onChange: (() => void) | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const watcher = new TranscriptWatcher({
+    antigravityDir: options.paths.antigravityDir,
+    conversationId: options.conversationId,
+    summariesDbPath: options.paths.summariesDbPath,
+    stateDbPath: options.paths.stateDbPath,
+    debounceMs: 20,
+    fallbackMs: 500,
+    onChange: () => onChange?.(),
+  });
 
-  return new Promise<SettleOutcome>((resolve, reject) => {
-    let stopped = false;
-    let settled = false;
-    const watcher = new TranscriptWatcher({
-      antigravityDir: options.paths.antigravityDir,
-      conversationId: options.conversationId,
-      summariesDbPath: options.paths.summariesDbPath,
-      stateDbPath: options.paths.stateDbPath,
-      debounceMs: 20,
-      fallbackMs: 500,
-      onChange: () => {
-        guarded(tick);
-      },
-    });
-
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const observation = () =>
+  const result = new Promise<SettleOutcome>((resolve, reject) => {
+    const observe = () =>
       observeConversation(
         options.paths,
-        options.reader,
+        reader,
         options.conversationId,
         options.store,
         watcher.currentSteps(),
       );
 
-    const status = (): ConversationStatus => {
-      watcher.readNewSteps();
-      return observation().status;
-    };
-
-    const cleanup = (): void => {
-      stopped = true;
-      if (deadlineTimer !== undefined) {
-        clearTimeout(deadlineTimer);
-        deadlineTimer = undefined;
-      }
-      watcher.close();
-    };
-
-    const settle = (settleFn: () => void): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      settleFn();
-    };
-
-    const finish = (timedOut: boolean): void => {
-      if (stopped || settled) {
-        return;
-      }
-      cleanup();
+    const check = (deadline = false): void => {
       try {
-        const fresh = observation();
-        if (fresh.status === "done" && options.store !== null) {
-          const turns = countCompletedTurns(fresh.turns);
-          const managed = options.store.findByConversationId(options.conversationId);
-          if (managed !== undefined && turns > managed.lastTurn) {
-            options.store.setLastTurn(options.conversationId, turns);
+        reader ??= openSummariesReader(options.paths.summariesDbPath, { waitForTable: true });
+        watcher.readNewSteps(reader);
+        const observation = withCurrentWaitStatus(observe());
+        const { status } = observation;
+        const timedOut = !SETTLED.has(status);
+        if (timedOut && !deadline) {
+          return;
+        }
+        const { managed, turns } = observation;
+        if (status === "done" && options.store && managed) {
+          const completed = countCompletedTurns(turns);
+          if (completed > managed.lastTurn) {
+            options.store.setLastTurn(options.conversationId, completed);
           }
         }
-        settle(() => resolve({ status: fresh.status, timedOut, durationMs: Date.now() - start }));
+        onChange = undefined;
+        resolve({ status, timedOut, durationMs: Date.now() - start, observation });
       } catch (error) {
-        settle(() => reject(error));
+        onChange = undefined;
+        reject(error);
       }
     };
 
-    const fail = (error: unknown): void => {
-      if (settled) {
-        return;
-      }
-      if (!stopped) {
-        cleanup();
-      }
-      settle(() => reject(error));
-    };
-
-    const guarded = (action: () => void): void => {
-      try {
-        action();
-      } catch (error) {
-        fail(error);
-      }
-    };
-
-    const tick = (): void => {
-      if (!stopped && !settled && SETTLED.has(status())) {
-        finish(false);
-      }
-    };
-
+    onChange = check;
     watcher.start();
     if (options.timeoutSec > 0) {
-      deadlineTimer = setTimeout(() => {
-        guarded(() => {
-          finish(!SETTLED.has(status()));
-        });
-      }, options.timeoutSec * 1000);
+      deadlineTimer = setTimeout(() => check(true), options.timeoutSec * 1000);
     }
-    guarded(tick);
+    check();
   });
+
+  try {
+    return await result;
+  } finally {
+    clearTimeout(deadlineTimer);
+    watcher.close();
+    if (options.reader === null) {
+      reader?.close();
+    }
+  }
 }

@@ -78,7 +78,10 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 
 ### 4.1 双路径监听策略
 1. **轨迹目录监听**：使用 `fs.watch` 监听 `~/.gemini/antigravity/brain/<conv_id>/.system_generated/logs/`（若目录尚未创建，先监听 `~/.gemini/antigravity/brain/` 等待子目录出现）。
+   - `wait` 根据会话摘要的 `source` / `app_data_dir` 定位同级数据目录，发现轨迹文件前继续接受新的目录信息。
 2. **WAL 事务监听**：同时监听 `~/.gemini/antigravity/conversation_summaries.db-wal` 的变更事件，以第一时间捕捉 `CASCADE_RUN_STATUS_RUNNING` → `CASCADE_RUN_STATUS_IDLE` 的状态切换。
+   - `wait` 可在摘要库或表尚未创建时开始跟踪已知会话。待轨迹最新步号达到 `step_count - 1` 和投递水位线后，再采信轨迹中的完成、审批或错误状态。摘要记录的 `killed` 和本地记录的 `terminated` 即时生效。
+   - `wait --children all` 对有投递水位线的子会话等候摘要确认空闲。`wait --children any` 使用调用方在启动时已知的历史确定新入站步骤，迟到的同级目录历史可能包含等待开始前的输入。
 3. **20ms 事件防抖与 2s 兜底校验**：
    - 单次 step 写入可能触发多次连续文件变动事件，通过 20ms debounce 合并一次状态重算。
    - 若 macOS FSEvents 在极端 IO 压力下丢失或合并事件，每 2000ms 执行一次极轻量的 `stat`（检查文件 `size`/`mtimeMs` 与 SQLite `PRAGMA data_version`）兜底，仅在变化时触发解析，平时几乎零 CPU 占用。
@@ -86,7 +89,7 @@ Caller (ag-cli)            agentapi / language_server          conversation_summ
 ### 4.2 O(1) 增量 Byte Offset 解析
 - 长会话的 `transcript.jsonl` 可能达到数 MB。`TranscriptReader` 在内存状态中保存当前已解析完成的 `byteOffset`：
   - 每次触发更新时，直接 `fs.open` + `read(offset..end)` 读取新增字节；
-  - 按 `\n` 切分完整行（若尾部为半行则暂存缓冲等待下一次刷盘）；
+  - 按 `\n` 切分完整行后解码 UTF-8，尾部半行以原始字节暂存到下一次刷盘；
   - 单步耗时 `< 1ms`，彻底避免反复整文件重解析。
 - 对于 `ag-cli read --full`，先根据 `transcript.jsonl` 定位目标 `step_index` 列表及包含 `truncated_fields` 的行号，再按相同行号/索引精准提取 `transcript_full.jsonl` 中对应行的完整 `content` / `thinking` / `tool_calls`。
 

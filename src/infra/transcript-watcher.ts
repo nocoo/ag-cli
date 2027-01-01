@@ -11,15 +11,20 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { StringDecoder } from "node:string_decoder";
 
 import { parseTranscriptText, type TranscriptStep } from "../domain/transcript-parser";
+import {
+  type ConversationSummaryRow,
+  resolveConversationDataDir,
+  type SummariesReader,
+} from "./summaries-reader";
 
 export type WatchChangeSource = "transcript" | "summaries" | "state";
 
 export interface TranscriptWatcherOptions {
   antigravityDir: string;
   conversationId: string;
+  summary?: Pick<ConversationSummaryRow, "source" | "app_data_dir">;
   summariesDbPath?: string;
   stateDbPath?: string;
   debounceMs?: number;
@@ -29,8 +34,7 @@ export interface TranscriptWatcherOptions {
 
 interface FileCursor {
   byteOffset: number;
-  partial: string;
-  decoder: StringDecoder;
+  partial: Buffer[];
   inode: number | null;
   size: number;
   mtimeMs: number;
@@ -40,13 +44,36 @@ interface FileCursor {
   contentHash: string;
 }
 
+interface TranscriptPaths {
+  dataDir: string;
+  brain: string;
+  conversation: string;
+  logs: string;
+  transcript: string;
+  full: string;
+}
+
+function splitRecords(partial: Buffer[], bytes: Buffer): { text: string; partial: Buffer[] } {
+  const end = bytes.lastIndexOf(10) + 1; // LF cannot occur within a UTF-8 code point.
+  if (end === 0) {
+    return { text: "", partial: [...partial, bytes] };
+  }
+  const complete = bytes.subarray(0, end);
+  return {
+    text: (partial.length === 0 ? complete : Buffer.concat([...partial, complete])).toString(
+      "utf8",
+    ),
+    partial: end === bytes.length ? [] : [bytes.subarray(end)],
+  };
+}
+
 export class TranscriptWatcher {
   private readonly antigravityDir: string;
   private readonly conversationId: string;
   private readonly debounceMs: number;
   private readonly fallbackMs: number;
-  private readonly transcriptPath: string;
-  private readonly fullPath: string;
+  private summary: TranscriptWatcherOptions["summary"];
+  private resolvedPaths: TranscriptPaths | undefined;
   private readonly summariesDbPath: string | undefined;
   private readonly stateDbPath: string | undefined;
   private readonly onChange: (source: WatchChangeSource) => void;
@@ -75,22 +102,43 @@ export class TranscriptWatcher {
     this.summariesDbPath = options.summariesDbPath;
     this.stateDbPath = options.stateDbPath;
     this.onChange = options.onChange;
-    const logsDir = join(
-      options.antigravityDir,
-      "brain",
-      options.conversationId,
-      ".system_generated",
-      "logs",
+    this.summary = options.summary;
+  }
+
+  private get paths(): TranscriptPaths {
+    if (this.resolvedPaths !== undefined) {
+      return this.resolvedPaths;
+    }
+    const dataDir = resolveConversationDataDir(
+      this.antigravityDir,
+      this.conversationId,
+      this.summary,
     );
-    this.transcriptPath = join(logsDir, "transcript.jsonl");
-    this.fullPath = join(logsDir, "transcript_full.jsonl");
+    const brain = join(dataDir, "brain");
+    const conversation = join(brain, this.conversationId);
+    const logs = join(conversation, ".system_generated", "logs");
+    const paths = {
+      dataDir,
+      brain,
+      conversation,
+      logs,
+      transcript: join(logs, "transcript.jsonl"),
+      full: join(logs, "transcript_full.jsonl"),
+    };
+    if (existsSync(paths.transcript)) {
+      this.resolvedPaths = paths;
+    }
+    return paths;
+  }
+
+  get dataDir(): string | undefined {
+    return this.resolvedPaths?.dataDir;
   }
 
   private static emptyCursor(): FileCursor {
     return {
       byteOffset: 0,
-      partial: "",
-      decoder: new StringDecoder("utf8"),
+      partial: [],
       inode: null,
       size: 0,
       mtimeMs: 0,
@@ -109,11 +157,10 @@ export class TranscriptWatcher {
     if (this.closed) {
       return;
     }
-    this.attachWatchDir(
-      join(this.antigravityDir, "brain", this.conversationId, ".system_generated", "logs"),
-    );
-    this.attachWatchDir(join(this.antigravityDir, "brain", this.conversationId));
-    this.attachWatchDir(join(this.antigravityDir, "brain"));
+    const paths = this.paths;
+    this.attachWatchDir(paths.logs);
+    this.attachWatchDir(paths.conversation);
+    this.attachWatchDir(paths.brain);
     if (this.summariesDbPath !== undefined) {
       this.attachWatchDir(dirname(this.summariesDbPath));
       this.primeSummariesBaseline();
@@ -122,7 +169,7 @@ export class TranscriptWatcher {
       this.attachWatchDir(dirname(this.stateDbPath));
       this.primeStateBaseline();
     }
-    this.primeTranscriptBaseline();
+    this.primeTranscriptBaseline(paths.transcript);
     this.fallbackTimer = setInterval(() => {
       this.fallbackCheck();
     }, this.fallbackMs);
@@ -144,11 +191,11 @@ export class TranscriptWatcher {
     }
   }
 
-  private primeTranscriptBaseline(): void {
-    if (!existsSync(this.transcriptPath)) {
+  private primeTranscriptBaseline(path: string): void {
+    if (!existsSync(path)) {
       return;
     }
-    const stats = statSync(this.transcriptPath);
+    const stats = statSync(path);
     this.lastTranscriptStat = { size: stats.size, mtimeMs: stats.mtimeMs };
   }
 
@@ -250,8 +297,9 @@ export class TranscriptWatcher {
       return;
     }
     let transcriptChanged = false;
-    if (existsSync(this.transcriptPath)) {
-      const stats = statSync(this.transcriptPath);
+    const path = this.paths.transcript;
+    if (existsSync(path)) {
+      const stats = statSync(path);
       if (
         stats.size !== this.lastTranscriptStat.size ||
         stats.mtimeMs !== this.lastTranscriptStat.mtimeMs
@@ -269,7 +317,7 @@ export class TranscriptWatcher {
 
     const dataVersion = this.readDataVersion();
     if (dataVersion !== null) {
-      if (this.lastDataVersion !== null && dataVersion !== this.lastDataVersion) {
+      if (dataVersion !== this.lastDataVersion) {
         this.onChange("summaries");
         if (this.closed) {
           return;
@@ -305,22 +353,19 @@ export class TranscriptWatcher {
     if (this.closed) {
       return;
     }
-    const logsDir = join(
-      this.antigravityDir,
-      "brain",
-      this.conversationId,
-      ".system_generated",
-      "logs",
-    );
+    const logsDir = this.paths.logs;
     if (!this.watchedDirs.has(logsDir) && existsSync(logsDir)) {
       this.attachWatchDir(logsDir);
       this.onChange("transcript");
     }
   }
 
-  readNewSteps(): TranscriptStep[] {
+  readNewSteps(reader?: SummariesReader | null): TranscriptStep[] {
+    if (this.resolvedPaths === undefined && reader) {
+      this.summary = reader.getConversation(this.conversationId) ?? this.summary;
+    }
     const steps = this.readIncremental(
-      this.transcriptPath,
+      this.paths.transcript,
       this.transcript,
       (cursor) => {
         this.transcript = cursor;
@@ -337,7 +382,7 @@ export class TranscriptWatcher {
 
   readNewFullSteps(): TranscriptStep[] {
     return this.readIncremental(
-      this.fullPath,
+      this.paths.full,
       this.full,
       (cursor) => {
         this.full = cursor;
@@ -352,8 +397,7 @@ export class TranscriptWatcher {
 
   private static resetCursor(cursor: FileCursor): void {
     cursor.byteOffset = 0;
-    cursor.partial = "";
-    cursor.decoder = new StringDecoder("utf8");
+    cursor.partial = [];
     cursor.hash = createHash("sha256");
     cursor.contentHash = "";
     cursor.lastStepIndex = -1;
@@ -452,12 +496,11 @@ export class TranscriptWatcher {
           break;
         }
         offset += bytes;
-        cursor.hash.update(buffer.subarray(0, bytes));
-        const text = cursor.decoder.write(buffer.subarray(0, bytes));
-        const chunk = cursor.partial + text;
-        const lines = chunk.split("\n");
-        cursor.partial = lines.pop() ?? "";
-        const parsed = parseTranscriptText(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
+        const data = buffer.subarray(0, bytes);
+        cursor.hash.update(data);
+        const { text, partial } = splitRecords(cursor.partial, data);
+        cursor.partial = partial;
+        const parsed = parseTranscriptText(text);
         if (parsed.length > 0) {
           steps = [...steps, ...parsed];
         }
@@ -498,21 +541,9 @@ export class TranscriptWatcher {
         offset += bytes;
       }
       const appended = Buffer.concat(chunks);
-      const text = new StringDecoder("utf8").write(appended);
-      const chunk = cursor.partial + text;
-      const lines = chunk.split("\n");
-      const trailing = lines.pop() ?? "";
-      if (lines.length === 0) {
-        cursor.partial = trailing;
-        cursor.byteOffset = stats.size;
-        cursor.hash.update(appended);
-        cursor.contentHash = cursor.hash.copy().digest("hex");
-        TranscriptWatcher.recordStat(cursor, stats);
-        replace(cursor);
-        return [];
-      }
-      const completeLines = lines.filter((line) => line.trim().length > 0);
-      const parsed = parseTranscriptText(`${lines.join("\n")}\n`);
+      const { text, partial } = splitRecords(cursor.partial, appended);
+      const completeLines = text.split("\n").filter((line) => line.trim().length > 0);
+      const parsed = parseTranscriptText(text);
       if (parsed.length !== completeLines.length) {
         return null;
       }
@@ -523,7 +554,7 @@ export class TranscriptWatcher {
         }
         lastIndex = step.step_index;
       }
-      cursor.partial = trailing;
+      cursor.partial = partial;
       cursor.byteOffset = stats.size;
       cursor.hash.update(appended);
       cursor.contentHash = cursor.hash.copy().digest("hex");
